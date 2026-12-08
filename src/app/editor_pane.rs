@@ -501,6 +501,8 @@ impl App {
     /// on: `Opened` when an editor gave the screen back, `Saved` when the
     /// embedded editor finished a write after it already had.
     fn refresh_after_editor(&mut self, target: &EditorTarget, verb: &str) {
+        // The code view shows the file itself, not the review's copy of it.
+        self.code_view_refresh_working_tree();
         // A buffer the embedded editor still holds unsaved may be written
         // later, so its baseline has to wait for that save.
         if !self.editor_pane_holds_unsaved(&target.path) {
@@ -853,8 +855,11 @@ impl App {
             return;
         }
         let back = self.editor_pane.return_mode;
-        // The merge view can end while the editor covers it.
-        self.input_mode = if back == InputMode::MergeConflict && self.merge_view.is_none() {
+        // The merge view can end while the editor covers it, and so can
+        // the code view.
+        self.input_mode = if (back == InputMode::MergeConflict && self.merge_view.is_none())
+            || (back == InputMode::CodeView && self.code_view.is_none())
+        {
             InputMode::Normal
         } else {
             back

@@ -31,6 +31,10 @@
 - An editor inside the review: `e` opens the file at the cursor in an embedded
   [Helix](https://helix-editor.com), with your own Helix config and language servers.
   `Ctrl-g` goes back to the review, which reloads the diff and tints what you changed.
+- A code view for reading around the change (`;v`): the whole file with an annotate gutter,
+  the project's folder tree beside it and the file's history underneath. `Enter` on a line
+  shows the file as of the commit that last changed it, `Ctrl-o` jumps back, `q` returns to
+  the review.
 - Works with git, jj, and mercurial. Reviews uncommitted changes, commit ranges, or any GitHub PR,
   GitLab MR, Gitea PR, Bitbucket PR, Azure DevOps PR, or Gerrit change.
 
@@ -361,6 +365,9 @@ and its keys, or `?` for the full reference.
 | `R` | Toggle hunk reviewed |
 | `e` | Open focused file in the embedded editor, or in `$EDITOR` when that is off (in PR review: the PR's revision, in `$EDITOR` as a read-only copy when the checkout differs) |
 | `Ctrl-g` (embedded editor) | Back to the review; the editor keeps its buffers |
+| `;v` | Code view: the whole file with blame, the folder tree and (`;H`) the file's history; `;v` or `q` comes back. [Keys](docs/KEYBINDINGS.md#code-view) |
+| `Enter` / `p` (code view) | Show the file as of the commit that last changed the line / as it was before that commit |
+| `Ctrl-o` / `Ctrl-i` (code view) | Back / forward through the places visited (`<` / `>` too, for terminals and multiplexers that keep the `Ctrl` keys) |
 | `y` | Copy review to clipboard |
 | `:edit` | Open focused file in the embedded editor or `$EDITOR` |
 | `:set embedded_editor!` | Switch `e` between the embedded editor and `$EDITOR` for the session |

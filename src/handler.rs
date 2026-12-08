@@ -2,12 +2,12 @@ use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 
 use crate::app::{
-    self, App, CommandCompletionState, ExpandDirection, FileTreeItem, FileTreePrompt, FocusedPanel,
-    GapCursorHit, InputMode, RemoteOp, TargetTab, VisualSelection,
+    self, App, CodeFocus, CommandCompletionState, ExpandDirection, FileTreeItem, FileTreePrompt,
+    FocusedPanel, GapCursorHit, InputMode, RemoteOp, TargetTab, VisualSelection,
 };
 use crate::forge::remote_comments::PrCommentsVisibility;
 use crate::forge::submit::SubmitEvent;
-use crate::input::{Action, map_global_key};
+use crate::input::{Action, CodeKey, map_global_key};
 use crate::model::{ClearScope, LineSide};
 use crate::output::{copy_text_to_clipboard, export_to_clipboard, generate_export_content};
 use crate::text_edit::{
@@ -149,7 +149,9 @@ const COMMAND_SPECS: &[CommandSpec] = &[
     ),
     CommandSpec::new(&["set blame"], CommandKind::SetBlame(true)),
     CommandSpec::new(&["set noblame"], CommandKind::SetBlame(false)),
+    CommandSpec::new(&["code", "source"], CommandKind::CodeView),
     CommandSpec::new(&["history"], CommandKind::FileHistory),
+    CommandSpec::new(&["history-log"], CommandKind::FileHistoryLog),
     CommandSpec::new(&["blame-commit"], CommandKind::BlameCommit),
     CommandSpec::new(&["local"], CommandKind::CompareWithLocal),
     CommandSpec::new(&["clearedits"], CommandKind::ClearEdits),
@@ -290,7 +292,12 @@ enum CommandKind {
     FindResults,
     ToggleBlame,
     SetBlame(bool),
+    /// `:code`: the code view on the file under the cursor.
+    CodeView,
+    /// `:history`: the code view with the file's history panel open.
     FileHistory,
+    /// `:history-log`: the log pane filtered to the file's commits.
+    FileHistoryLog,
     /// `:local`: commit range <-> the same commits plus the working tree.
     CompareWithLocal,
     /// `:clearedits`: forget the `$EDITOR` baselines behind the edit tint.
@@ -335,6 +342,19 @@ pub fn handle_global_key(app: &mut App, key: KeyEvent) -> bool {
 
 pub fn handle_mouse_event(app: &mut App, event: MouseEvent) {
     let pos = Position::new(event.column, event.row);
+    if app.input_mode == InputMode::CodeView {
+        // The code view has its own panes; none of the review's are drawn.
+        let lines = app.mouse_scroll_lines as isize;
+        match event.kind {
+            MouseEventKind::ScrollUp => app.code_view_wheel(pos.x, pos.y, -lines),
+            MouseEventKind::ScrollDown => app.code_view_wheel(pos.x, pos.y, lines),
+            MouseEventKind::ScrollLeft => app.code_view_pan(-(WHEEL_COLS as isize)),
+            MouseEventKind::ScrollRight => app.code_view_pan(WHEEL_COLS as isize),
+            MouseEventKind::Down(MouseButton::Left) => app.code_view_click(pos.x, pos.y),
+            _ => {}
+        }
+        return;
+    }
     // Splitter drags (file tree border, side-by-side divider) own the
     // gesture from press to release, before any selection logic sees it.
     if matches!(app.input_mode, InputMode::Normal | InputMode::VisualSelect) {
@@ -781,6 +801,7 @@ pub fn paste_target_open(app: &App) -> bool {
                 || (app.target_tab == TargetTab::Local && app.commit_filter_editing())
         }
         InputMode::Normal => app.commit_filter_editing() || app.file_tree_prompt_editing(),
+        InputMode::CodeView => app.code_view_filter_editing(),
         InputMode::ThemePicker => app.theme_picker_filtering(),
         InputMode::RebaseEditor => app
             .rebase_editor
@@ -893,6 +914,9 @@ pub fn handle_command_action(app: &mut App, action: Action) {
         Action::SubmitInput => {
             app.command_completion = None;
             let cmd = app.command_buffer.trim().to_string();
+            if app.command_return_mode == InputMode::CodeView && run_code_view_command(app, &cmd) {
+                return;
+            }
             let after_dispatch = if let Some(spec) = command_spec_for(&cmd) {
                 dispatch_command(app, spec.kind)
             } else if let Some((lineno, side)) = parse_lineno_command(&cmd) {
@@ -1464,7 +1488,17 @@ fn dispatch_command(app: &mut App, kind: CommandKind) -> CommandAfterDispatch {
             app.set_blame_enabled(enabled);
             CommandAfterDispatch::ExitCommandMode
         }
+        CommandKind::CodeView => {
+            app.exit_command_mode();
+            app.toggle_code_view();
+            CommandAfterDispatch::KeepMode
+        }
         CommandKind::FileHistory => {
+            app.exit_command_mode();
+            app.show_code_view_history();
+            CommandAfterDispatch::KeepMode
+        }
+        CommandKind::FileHistoryLog => {
             app.exit_command_mode();
             app.show_file_history();
             CommandAfterDispatch::KeepMode
@@ -1877,6 +1911,8 @@ pub fn handle_search_action(app: &mut App, action: Action) {
         Action::SubmitInput => {
             if app.searching_help() {
                 app.search_in_help_from_scroll();
+            } else if app.search_return_mode == InputMode::CodeView {
+                app.code_view_search_submit();
             } else {
                 app.search_in_diff_from_cursor();
             }
@@ -2292,6 +2328,124 @@ pub fn handle_find_results_action(app: &mut App, action: Action) {
         Action::BeginTargetFilter => app.start_find_prompt(),
         Action::EnterCommandMode => app.enter_command_mode(),
         Action::ExitMode => app.exit_find_results(),
+        _ => {}
+    }
+}
+
+/// The commands the code view reads its own way: a line number goes to
+/// that line of the file, `:q` closes the view and not tuicr, `:blame`
+/// is its gutter. Returns whether `cmd` was one of them; every other
+/// command runs as it would from the review.
+fn run_code_view_command(app: &mut App, cmd: &str) -> bool {
+    if let Ok(line) = cmd.parse::<usize>() {
+        app.exit_command_mode();
+        app.code_view_goto_line(line);
+        return true;
+    }
+    match cmd {
+        "q" | "quit" | "close" | "code" | "source" => {
+            app.exit_command_mode();
+            app.close_code_view(cmd == "code" || cmd == "source");
+        }
+        "history" => {
+            app.exit_command_mode();
+            app.code_view_show_history();
+        }
+        "blame" | "annotate" => {
+            app.exit_command_mode();
+            app.code_view_toggle_blame();
+        }
+        "e" | "reload" => {
+            // The review reloads as usual; the file on screen is read again
+            // too, whether or not the review has it.
+            app.code_view_refresh_working_tree();
+            return false;
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn pop_word(buffer: &mut String) {
+    let cursor = buffer.len();
+    delete_word_before(buffer, cursor);
+}
+
+/// Keys in the code view (`<leader>v`). Most keys act on the pane that has
+/// the keys: the folder tree, the editor, or the history panel.
+pub fn handle_code_view_action(app: &mut App, action: Action) {
+    if app.code_view_filter_editing() {
+        match action {
+            Action::InsertChar(c) => app.code_view_filter_edit(|f| f.push(c)),
+            Action::Paste(text) => app.code_view_filter_edit(|f| push_single_line(f, &text)),
+            Action::DeleteChar => app.code_view_filter_edit(|f| {
+                f.pop();
+            }),
+            Action::DeleteWord => app.code_view_filter_edit(pop_word),
+            Action::ClearLine => app.code_view_filter_edit(String::clear),
+            Action::CursorDown(n) => app.code_view_move(n as isize),
+            Action::CursorUp(n) => app.code_view_move(-(n as isize)),
+            Action::SubmitInput => app.code_view_filter_submit(),
+            Action::ExitMode => app.code_view_filter_cancel(),
+            _ => {}
+        }
+        return;
+    }
+    let Some(focus) = app.code_view.as_ref().map(|cv| cv.focus) else {
+        // The mode outlived its view: give the keys back to the review.
+        app.input_mode = InputMode::Normal;
+        return;
+    };
+    let searching = app.code_view.as_ref().is_some_and(|cv| cv.search.is_some());
+    match action {
+        Action::CursorDown(n) => app.code_view_move(n as isize),
+        Action::CursorUp(n) => app.code_view_move(-(n as isize)),
+        Action::HalfPageDown => app.code_view_page(true, true),
+        Action::HalfPageUp => app.code_view_page(false, true),
+        Action::PageDown => app.code_view_page(true, false),
+        Action::PageUp => app.code_view_page(false, false),
+        Action::GoToTop => app.code_view_edge(false),
+        Action::GoToBottom => app.code_view_edge(true),
+        Action::ScrollViewDown(n) => app.code_view_scroll(n as isize),
+        Action::ScrollViewUp(n) => app.code_view_scroll(-(n as isize)),
+        Action::NextHunk => app.code_view_next_mark(true),
+        Action::PrevHunk => app.code_view_next_mark(false),
+        Action::NextChange if searching => app.code_view_search_next(true),
+        Action::PrevChange if searching => app.code_view_search_next(false),
+        Action::NextChange => app.code_view_next_mark(true),
+        Action::PrevChange => app.code_view_next_mark(false),
+        Action::NextFile => app.code_view_review_file(true),
+        Action::PrevFile => app.code_view_review_file(false),
+        Action::ToggleFocus => app.code_view_cycle_focus(true),
+        Action::ToggleFocusReverse => app.code_view_cycle_focus(false),
+        Action::SubmitInput => app.code_view_enter(),
+        Action::EditFile => app.code_view_edit(),
+        Action::EnterCommandMode => app.enter_command_mode(),
+        Action::EnterSearchMode if focus == CodeFocus::Tree => app.code_view_filter_start(),
+        Action::EnterSearchMode => app.enter_search_mode(),
+        Action::ToggleHelp => app.toggle_help(),
+        Action::ExitMode => app.code_view_escape(),
+        Action::CodeView(key) => match (key, focus) {
+            (CodeKey::Close, _) => app.close_code_view(false),
+            (CodeKey::Left, CodeFocus::Tree) => app.code_view_tree_left(),
+            (CodeKey::Right, CodeFocus::Tree) => app.code_view_tree_right(),
+            (CodeKey::Left, _) => app.code_view_pan(-4),
+            (CodeKey::Right, _) => app.code_view_pan(4),
+            (CodeKey::Activate, CodeFocus::Code) => app.code_view_page(true, false),
+            (CodeKey::Activate, _) => app.code_view_enter(),
+            (CodeKey::ToggleBlame, _) => app.code_view_toggle_blame(),
+            (CodeKey::BeforeChange, CodeFocus::Code) => app.code_view_before_line_commit(),
+            (CodeKey::OpenCommit, CodeFocus::Tree) => app.code_view_enter(),
+            (CodeKey::OpenCommit, _) => app.code_view_open_commit_as_review(),
+            (CodeKey::ShowBase, _) => app.code_view_show_base(),
+            (CodeKey::CopyCommit, CodeFocus::Tree) => {}
+            (CodeKey::CopyCommit, _) => app.code_view_copy_commit(),
+            (CodeKey::History, _) => app.code_view_show_history(),
+            (CodeKey::GoToFile, _) => app.code_view_filter_start(),
+            (CodeKey::Back, _) => app.code_view_back(),
+            (CodeKey::Forward, _) => app.code_view_forward(),
+            (CodeKey::BeforeChange, _) => {}
+        },
         _ => {}
     }
 }

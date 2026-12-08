@@ -30,6 +30,8 @@ pub enum Scope {
     Changes,
     /// Inside the embedded editor (`InputMode::Editor`).
     Editor,
+    /// The code view (`InputMode::CodeView`).
+    Code,
 }
 
 impl Scope {
@@ -45,6 +47,7 @@ impl Scope {
             Scope::Merge => "merge",
             Scope::Changes => "changes",
             Scope::Editor => "editor",
+            Scope::Code => "code",
         }
     }
 }
@@ -88,7 +91,7 @@ const fn e(
 }
 
 use Run::{Command as Cmd, Keys, Prompt};
-use Scope::{Branches, Changes, Diff, Editor, Global, Log, Merge, Repos, Stashes, Tree};
+use Scope::{Branches, Changes, Code, Diff, Editor, Global, Log, Merge, Repos, Stashes, Tree};
 
 #[rustfmt::skip]
 pub const ENTRIES: &[Entry] = &[
@@ -229,7 +232,28 @@ pub const ENTRIES: &[Entry] = &[
     e(Log, "Log", "/", "Filter: text, author:, path:, branch:", Keys("/")),
     e(Log, "Log", "F", "Fetch every remote", Keys("F")),
     e(Log, "Log", "S", "Show one branch: pick it from the list", Keys("S")),
-    e(Global, "Log", ":history", "Commits that touched this file", Cmd("history")),
+    e(Global, "Log", ":history-log", "Filter the log to commits that touched this file", Cmd("history-log")),
+    // ── Code view ────────────────────────────────────────────────────────
+    e(Global, "Code view", "<leader>v", "Code view: folder tree, the whole file, blame", Keys("<leader>v")),
+    e(Global, "Code view", "<leader>H", "History of this file (opens the code view)", Keys("<leader>H")),
+    e(Global, "Code view", ":code", "Code view on the file under the cursor", Cmd("code")),
+    e(Global, "Code view", ":history", "History of this file, revision by revision", Cmd("history")),
+    e(Code, "Code view", "<leader>v", "Back to the review at this file and line", Cmd("code")),
+    e(Code, "Code view", "q / Esc", "Back to the review where it was left", Keys("q")),
+    e(Code, "Code view", "Enter", "Go to the commit that last changed the line", Keys("<CR>")),
+    e(Code, "Code view", "p", "The file before that commit", Keys("p")),
+    e(Code, "Code view", "o", "Load the line's commit as the review", Keys("o")),
+    e(Code, "Code view", "w", "Back to the review's version of the file", Keys("w")),
+    e(Code, "Code view", "y", "Copy the line's commit id", Keys("y")),
+    e(Code, "Code view", "a", "Show / hide the blame gutter", Keys("a")),
+    e(Code, "Code view", "H", "File history panel: j / k preview, Enter pins", Keys("H")),
+    e(Code, "Code view", "f", "Go to file: filter the folder tree", Keys("f")),
+    e(Code, "Code view", "Ctrl-o / Ctrl-i", "Back / forward through the places visited (also < / >)", Keys("<C-o>")),
+    e(Code, "Code view", "] / [", "Next / previous changed block", Keys("]")),
+    e(Code, "Code view", "} / {", "Next / previous file of the review", Keys("}")),
+    e(Code, "Code view", "/", "Search the file (n / N repeat)", Keys("/")),
+    e(Code, "Code view", "e", "Open the file in the editor at this line", Keys("e")),
+    e(Code, "Code view", "Tab", "Next pane: tree, file, history", Keys("<Tab>")),
     e(Log, "Commit", "y", "Copy the commit hash", Keys("y")),
     e(Log, "Commit", "c", "Check out the branch / commit", Keys("c")),
     e(Log, "Commit", "n", "New branch at the commit", Keys("n")),

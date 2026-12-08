@@ -77,6 +77,14 @@ pub struct SyntaxHighlighter {
     markdown_palette: cmark::MarkdownPalette,
 }
 
+/// How far through a file [`SyntaxHighlighter::highlight_more`] has got:
+/// the grammar's parse state and the scopes open at the end of the last
+/// line it was given.
+pub(crate) struct FileHighlightCursor {
+    parse: syntect::parsing::ParseState,
+    highlight: syntect::highlighting::HighlightState,
+}
+
 pub(crate) struct DiffHighlightSequences {
     pub old_lines: Vec<String>,
     pub new_lines: Vec<String>,
@@ -206,6 +214,64 @@ impl SyntaxHighlighter {
                     spans
                 })
         })
+    }
+
+    /// Begin highlighting a whole file a batch of lines at a time, for
+    /// views that show a file long before all of it needs colour (the code
+    /// view). `None` when no syntax is known for the path or its first line.
+    pub(crate) fn start_file(
+        &self,
+        file_path: &Path,
+        first_line: Option<&str>,
+    ) -> Option<FileHighlightCursor> {
+        let syntax = self.get_syntax(file_path).or_else(|| {
+            first_line.and_then(|line| self.syntax_set.find_syntax_by_first_line(line))
+        })?;
+        let highlighter = syntect::highlighting::Highlighter::new(&self.theme);
+        Some(FileHighlightCursor {
+            parse: syntect::parsing::ParseState::new(syntax),
+            highlight: syntect::highlighting::HighlightState::new(
+                &highlighter,
+                syntect::parsing::ScopeStack::new(),
+            ),
+        })
+    }
+
+    /// Highlight the next `lines` of the file `cursor` is part-way through.
+    /// The lines must follow the ones already given, in order: a grammar's
+    /// state (an open string, a block comment) carries from line to line.
+    pub(crate) fn highlight_more(
+        &self,
+        cursor: &mut FileHighlightCursor,
+        lines: &[String],
+    ) -> HighlightedLines {
+        let highlighter = syntect::highlighting::Highlighter::new(&self.theme);
+        lines
+            .iter()
+            .map(|line| {
+                let text = format!("{line}\n");
+                let ops = cursor.parse.parse_line(&text, &self.syntax_set).ok()?;
+                let mut spans: HighlightedSpans = syntect::highlighting::HighlightIterator::new(
+                    &mut cursor.highlight,
+                    &ops,
+                    &text,
+                    &highlighter,
+                )
+                .map(|(style, text)| (Self::syntect_to_ratatui_style(style), text.to_string()))
+                .collect();
+                // As in `highlight_lines_with`: the newline is syntect's, not
+                // the line's.
+                if let Some(last) = spans.last_mut()
+                    && last.1.ends_with('\n')
+                {
+                    last.1.truncate(last.1.len() - 1);
+                    if last.1.is_empty() {
+                        spans.pop();
+                    }
+                }
+                Some(spans)
+            })
+            .collect()
     }
 
     fn collect_line_highlights<F>(lines: &[String], mut highlight_line: F) -> HighlightedLines

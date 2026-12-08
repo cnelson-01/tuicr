@@ -725,6 +725,7 @@ impl App {
             submodule_vcs: None,
             find: FindState::default(),
             blame: BlameState::default(),
+            code_view: None,
             remote_op: None,
             fetch_all: None,
             background_status_probe: false,

@@ -30,6 +30,7 @@ impl App {
             InputMode::RepoPicker => return Scope::Repos,
             InputMode::StashPicker => return Scope::Stashes,
             InputMode::MergeConflict => return Scope::Merge,
+            InputMode::CodeView => return Scope::Code,
             _ => {}
         }
         match self.focused_panel {
@@ -132,6 +133,10 @@ impl App {
             }
             Run::Prompt(prefill) => self.inject_text(&format!(":{prefill}")),
             Run::Keys(keys) => {
+                if self.input_mode == InputMode::CodeView && entry.scope != Scope::Code {
+                    // The keys are the review's: go back to it first.
+                    self.close_code_view(false);
+                }
                 self.focus_scope(entry.scope);
                 self.injected_keys.extend(catalog::parse_keys(keys, leader));
             }
@@ -151,6 +156,18 @@ impl App {
 
     /// Move focus to the pane whose keys an entry replays.
     fn focus_scope(&mut self, scope: Scope) {
+        if scope == Scope::Code {
+            if self.input_mode == InputMode::Normal {
+                self.open_code_view(false);
+            }
+            if self.input_mode == InputMode::CodeView
+                && let Some(view) = self.code_view.as_mut()
+                && view.doc.is_some()
+            {
+                view.focus = super::CodeFocus::Code;
+            }
+            return;
+        }
         if self.input_mode != InputMode::Normal {
             return;
         }
@@ -179,7 +196,8 @@ impl App {
             | Scope::Repos
             | Scope::Stashes
             | Scope::Merge
-            | Scope::Editor => {}
+            | Scope::Editor
+            | Scope::Code => {}
         }
     }
 }

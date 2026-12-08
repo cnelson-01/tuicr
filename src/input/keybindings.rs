@@ -2,6 +2,37 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::InputMode;
 
+/// Keys of the code view (`<leader>v`) that no other mode has an action
+/// for. What each one does depends on the pane that has the keys; see
+/// `handler::handle_code_view_action`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeKey {
+    /// `q`: back to the review, where it was left.
+    Close,
+    /// `h` / `l`: pan the editor; close and open folders in the tree.
+    Left,
+    Right,
+    /// `Space`: open the tree or history row; a page down in the editor.
+    Activate,
+    /// `a`: the blame gutter on or off.
+    ToggleBlame,
+    /// `p`: the file before the commit that last changed the line.
+    BeforeChange,
+    /// `o`: load the line's (or the history row's) commit as the review.
+    OpenCommit,
+    /// `w`: back to the review's own revision of the file.
+    ShowBase,
+    /// `y`: copy the commit's id.
+    CopyCommit,
+    /// `H`: the file-history panel.
+    History,
+    /// `f`: the go-to-file filter.
+    GoToFile,
+    /// `Ctrl-o` / `Ctrl-i`: back and forward through the jump list.
+    Back,
+    Forward,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     // Navigation
@@ -319,6 +350,9 @@ pub enum Action {
     /// `/` inside the theme picker — open its filter prompt.
     ThemePickerFilter,
 
+    /// A key only the code view has.
+    CodeView(CodeKey),
+
     // No-op
     None,
 }
@@ -374,6 +408,7 @@ pub fn map_key_to_action_with_q_quits(
         InputMode::ThemePicker => map_theme_picker_mode(key),
         // The editor pane takes its keys raw, before any map is consulted.
         InputMode::Editor => Action::None,
+        InputMode::CodeView => map_code_view_mode(key, leader_key),
     }
 }
 
@@ -987,6 +1022,87 @@ pub fn map_file_tree_prompt_mode(key: KeyEvent) -> Action {
         (KeyCode::Char(c), mods) if is_altgr_text(mods) => Action::InsertChar(c),
         (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => Action::InsertChar(c),
         _ => Action::None,
+    }
+}
+
+/// Code view (`<leader>v`): the movement keys of the diff, plus the blame
+/// and history keys. `Esc` steps back a layer at a time and `q` leaves.
+pub fn map_code_view_mode(key: KeyEvent, leader_key: char) -> Action {
+    use CodeKey::*;
+    match (key.code, key.modifiers) {
+        (KeyCode::Char(c), KeyModifiers::NONE) if c == leader_key => Action::PendingLeaderCommand,
+
+        (KeyCode::Char('j') | KeyCode::Down, KeyModifiers::NONE) => Action::CursorDown(1),
+        (KeyCode::Char('k') | KeyCode::Up, KeyModifiers::NONE) => Action::CursorUp(1),
+        (KeyCode::Char('e'), KeyModifiers::CONTROL) => Action::ScrollViewDown(1),
+        (KeyCode::Char('y'), KeyModifiers::CONTROL) => Action::ScrollViewUp(1),
+        (KeyCode::Char('d'), KeyModifiers::CONTROL) => Action::HalfPageDown,
+        (KeyCode::Char('u'), KeyModifiers::CONTROL) => Action::HalfPageUp,
+        (KeyCode::Char('f'), KeyModifiers::CONTROL) | (KeyCode::PageDown, _) => Action::PageDown,
+        (KeyCode::Char('b'), KeyModifiers::CONTROL) | (KeyCode::PageUp, _) => Action::PageUp,
+        (KeyCode::Char('p'), KeyModifiers::CONTROL) => Action::OpenPalette,
+        (KeyCode::Char('g'), KeyModifiers::NONE) | (KeyCode::Home, _) => Action::GoToTop,
+        (KeyCode::Char('G'), _) | (KeyCode::End, _) => Action::GoToBottom,
+        (KeyCode::Char('z'), KeyModifiers::NONE) => Action::PendingZCommand,
+
+        // The jump list. `Ctrl-i` is `Tab` on a terminal that cannot tell
+        // them apart, so `Alt-Right` goes forward as well; `<` and `>` are
+        // for inside a multiplexer that keeps the `Ctrl` and `Alt` chords.
+        (KeyCode::Char('o'), KeyModifiers::CONTROL)
+        | (KeyCode::Left | KeyCode::Char('b'), KeyModifiers::ALT)
+        | (KeyCode::Backspace | KeyCode::Char('<'), KeyModifiers::NONE)
+        | (KeyCode::Char('<'), KeyModifiers::SHIFT) => Action::CodeView(Back),
+        (KeyCode::Char('i'), KeyModifiers::CONTROL)
+        | (KeyCode::Right | KeyCode::Char('f'), KeyModifiers::ALT)
+        | (KeyCode::Char('>'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+            Action::CodeView(Forward)
+        }
+
+        (KeyCode::Char('}'), _) => Action::NextFile,
+        (KeyCode::Char('{'), _) => Action::PrevFile,
+        (KeyCode::Char(']'), _) => Action::NextHunk,
+        (KeyCode::Char('['), _) => Action::PrevHunk,
+        (KeyCode::Char('n'), KeyModifiers::NONE) => Action::NextChange,
+        (KeyCode::Char('N'), _) => Action::PrevChange,
+
+        (KeyCode::Tab, KeyModifiers::NONE) => Action::ToggleFocus,
+        (KeyCode::BackTab, _) => Action::ToggleFocusReverse,
+        (KeyCode::Enter, _) => Action::SubmitInput,
+        (KeyCode::Char(' '), KeyModifiers::NONE) => Action::CodeView(Activate),
+        (KeyCode::Char('h') | KeyCode::Left, KeyModifiers::NONE) => Action::CodeView(Left),
+        (KeyCode::Char('l') | KeyCode::Right, KeyModifiers::NONE) => Action::CodeView(Right),
+
+        (KeyCode::Char('a'), KeyModifiers::NONE) => Action::CodeView(ToggleBlame),
+        (KeyCode::Char('p'), KeyModifiers::NONE) => Action::CodeView(BeforeChange),
+        (KeyCode::Char('o'), KeyModifiers::NONE) => Action::CodeView(OpenCommit),
+        (KeyCode::Char('w'), KeyModifiers::NONE) => Action::CodeView(ShowBase),
+        (KeyCode::Char('y'), KeyModifiers::NONE) => Action::CodeView(CopyCommit),
+        (KeyCode::Char('H'), _) => Action::CodeView(History),
+        (KeyCode::Char('f'), KeyModifiers::NONE) => Action::CodeView(GoToFile),
+        (KeyCode::Char('e'), KeyModifiers::NONE) => Action::EditFile,
+
+        (KeyCode::Char(':'), _) => Action::EnterCommandMode,
+        (KeyCode::Char('/'), _) => Action::EnterSearchMode,
+        (KeyCode::Char('?'), _) => Action::ToggleHelp,
+        (KeyCode::Esc, KeyModifiers::NONE) => Action::ExitMode,
+        (KeyCode::Char('q'), KeyModifiers::NONE) => Action::CodeView(Close),
+
+        (KeyCode::Char(c @ '0'..='9'), KeyModifiers::NONE) => Action::Digit(c as u8 - b'0'),
+        _ => Action::None,
+    }
+}
+
+/// Key map of the code view's go-to-file filter. A sub-state of
+/// `InputMode::CodeView`; `main.rs` routes here while
+/// `App::code_view_filter_editing()` is true. The arrows move through the
+/// matches while the text is being typed.
+pub fn map_code_view_filter_mode(key: KeyEvent) -> Action {
+    match (key.code, key.modifiers) {
+        (KeyCode::Down, _) | (KeyCode::Char('n' | 'j'), KeyModifiers::CONTROL) => {
+            Action::CursorDown(1)
+        }
+        (KeyCode::Up, _) | (KeyCode::Char('p' | 'k'), KeyModifiers::CONTROL) => Action::CursorUp(1),
+        _ => map_file_tree_prompt_mode(key),
     }
 }
 

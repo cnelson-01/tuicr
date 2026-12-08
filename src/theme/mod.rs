@@ -2735,6 +2735,23 @@ pub fn resolve_theme_with_config(
 }
 
 impl Theme {
+    /// Colour of a blame annotation by how recent its commit is among the
+    /// file's commits: `0.0` is the oldest, `1.0` the newest. Recent work
+    /// stands out and old code recedes, the way an IDE shades its annotate
+    /// gutter.
+    pub fn blame_age_color(&self, recency: f32) -> Color {
+        let recency = recency.clamp(0.0, 1.0);
+        match (self.fg_dim, self.diff_edit) {
+            (Color::Rgb(..), Color::Rgb(..)) => {
+                blend(self.fg_dim, self.diff_edit, (recency * 100.0) as u8)
+            }
+            // A palette theme has nothing to blend: three steps.
+            _ if recency >= 0.66 => self.diff_edit,
+            _ if recency >= 0.33 => self.fg_secondary,
+            _ => self.fg_dim,
+        }
+    }
+
     /// A clone that shares this theme's syntax highlighter when it is already
     /// built. The plain `Clone` starts with an empty cache and rebuilds the
     /// grammar set on first use, which the repo switcher would pay on every

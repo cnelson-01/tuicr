@@ -309,11 +309,20 @@ impl LinePick {
 }
 
 /// Who last touched a line, for the blame gutter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlameLine {
     pub sha: String,
     pub author: String,
     pub time: DateTime<Utc>,
+    /// First line of the commit message.
+    pub summary: String,
+    /// The line's number in `sha`'s own version of the file.
+    pub orig_line: u32,
+    /// The file's path in `sha`; another one than today's after a rename.
+    pub orig_path: String,
+    /// The commit `sha` changed the file from, and the file's path there.
+    /// `None` when `sha` is where the file starts.
+    pub previous: Option<(String, String)>,
 }
 
 /// How `git reset` treats the index and working tree.

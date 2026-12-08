@@ -2,6 +2,7 @@ mod cli;
 pub mod context;
 pub mod diff;
 pub(crate) mod fetch;
+pub(crate) mod file_view;
 mod libgit2;
 pub(crate) mod raw;
 pub mod repository;
@@ -976,44 +977,49 @@ impl VcsBackend for GitBackend {
     }
 
     fn blame_file(&self, path: &Path, revision: Option<&str>) -> Result<Vec<Option<BlameLine>>> {
-        let path = path.to_string_lossy();
-        let mut args = vec!["blame", "--porcelain"];
-        if let Some(rev) = revision {
-            args.push(rev);
-        }
-        args.extend(["--", &path]);
-        let output = run_git_command(&self.info().root_path, &args)?;
-        Ok(parse_blame_porcelain(&output))
+        file_view::blame(&self.info().root_path, path, revision)
     }
 }
 
 /// `git blame --porcelain`: each group starts with `<sha> <orig> <final>
-/// [<n>]`, carries `author` / `author-time` the first time a sha appears,
-/// and ends with a tab-prefixed content line. Uncommitted lines blame to the
-/// all-zero sha and are reported as `None`.
+/// [<n>]`, carries the commit's details (`author`, `author-time`, `summary`,
+/// `previous`, `filename`) the first time a sha appears, and ends with a
+/// tab-prefixed content line. `filename` is repeated in a later group when
+/// the commit's lines come from more than one path. Uncommitted lines blame
+/// to the all-zero sha and are reported as `None`.
 fn parse_blame_porcelain(output: &str) -> Vec<Option<BlameLine>> {
-    let mut authors: HashMap<String, (String, DateTime<Utc>)> = HashMap::new();
+    /// What the details of one commit said, kept for its later groups.
+    #[derive(Default, Clone)]
+    struct Details {
+        author: Option<String>,
+        time: Option<DateTime<Utc>>,
+        summary: String,
+        previous: Option<(String, String)>,
+        filename: String,
+    }
+    let mut commits: HashMap<String, Details> = HashMap::new();
     let mut lines: Vec<Option<BlameLine>> = Vec::new();
-    let mut current: Option<(String, usize)> = None;
-    let mut pending_author: Option<String> = None;
-    let mut pending_time: Option<DateTime<Utc>> = None;
+    // The group being read: sha, line in that commit, line in the result.
+    let mut current: Option<(String, u32, usize)> = None;
     for line in output.lines() {
-        if let Some(content) = line.strip_prefix('\t') {
-            let _ = content;
-            if let Some((sha, final_line)) = current.take() {
-                if let (Some(author), Some(time)) = (pending_author.take(), pending_time.take()) {
-                    authors.insert(sha.clone(), (author, time));
-                }
+        if line.starts_with('\t') {
+            if let Some((sha, orig_line, final_line)) = current.take() {
                 if lines.len() < final_line {
                     lines.resize(final_line, None);
                 }
                 let entry = if sha.chars().all(|c| c == '0') {
                     None
                 } else {
-                    authors.get(&sha).map(|(author, time)| BlameLine {
-                        sha: sha.clone(),
-                        author: author.clone(),
-                        time: *time,
+                    commits.get(&sha).and_then(|details| {
+                        Some(BlameLine {
+                            sha: sha.clone(),
+                            author: details.author.clone()?,
+                            time: details.time?,
+                            summary: details.summary.clone(),
+                            orig_line,
+                            orig_path: details.filename.clone(),
+                            previous: details.previous.clone(),
+                        })
                     })
                 };
                 if final_line >= 1 {
@@ -1022,23 +1028,33 @@ fn parse_blame_porcelain(output: &str) -> Vec<Option<BlameLine>> {
             }
             continue;
         }
-        if current.is_none() {
+        let Some((sha, _, _)) = current.as_ref() else {
             let mut fields = line.split(' ');
-            if let (Some(sha), Some(_orig), Some(final_line)) =
+            if let (Some(sha), Some(orig_line), Some(final_line)) =
                 (fields.next(), fields.next(), fields.next())
                 && sha.len() >= 40
+                && let Ok(orig_line) = orig_line.parse::<u32>()
                 && let Ok(final_line) = final_line.parse::<usize>()
             {
-                current = Some((sha.to_string(), final_line));
+                current = Some((sha.to_string(), orig_line, final_line));
             }
             continue;
-        }
+        };
+        let details = commits.entry(sha.clone()).or_default();
         if let Some(author) = line.strip_prefix("author ") {
-            pending_author = Some(author.to_string());
+            details.author = Some(author.to_string());
         } else if let Some(ts) = line.strip_prefix("author-time ")
             && let Ok(ts) = ts.trim().parse::<i64>()
         {
-            pending_time = Utc.timestamp_opt(ts, 0).single();
+            details.time = Utc.timestamp_opt(ts, 0).single();
+        } else if let Some(summary) = line.strip_prefix("summary ") {
+            details.summary = summary.to_string();
+        } else if let Some(previous) = line.strip_prefix("previous ")
+            && let Some((sha, path)) = previous.split_once(' ')
+        {
+            details.previous = Some((sha.to_string(), path.to_string()));
+        } else if let Some(filename) = line.strip_prefix("filename ") {
+            details.filename = filename.to_string();
         }
     }
     lines

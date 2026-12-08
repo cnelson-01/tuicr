@@ -462,11 +462,116 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
-                "  :history  ",
+                "  :history-log",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw(
-                "Commits touching the file under the cursor, in the log pane (Esc there clears)",
+                " Commits touching the file under the cursor, in the log pane (Esc there clears)",
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Code View (the whole file, with blame, the folder tree and history)",
+            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  <leader>v ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Open the file under the cursor in the code view, and come back to the review (also `:code`)",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  <leader>H ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "The same, with the file's history open underneath (also `:history`)",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  \u{21b5} / p     ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Show the file as of the commit that last changed the line / as it was before that commit",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  Ctrl-o  < ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Back to the last place (also Alt-\u{2190}, Backspace); Ctrl-i, > or Alt-\u{2192} goes forward again",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  H         ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "File history: j/k shows each revision, \u{21b5} keeps it, o reviews that commit",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  a  w  y   ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Blame gutter on/off / back to the review's revision / copy the line's commit id",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  ] [  } {  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Next / previous changed block in the file / changed file of the review",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  f  /  :N  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Go to a file by name / search the file (n, N) / go to line N",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  Tab  h l  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Move between the tree, the file and the history; in the tree \u{21b5} opens, h/l fold",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  e         ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Edit the file at the cursor line; leaving the editor comes back here",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  q  Esc    ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Back to the review, where it was / step out (prompt, history, tree, then the review)",
             ),
         ]),
         Line::from(""),

@@ -46,7 +46,7 @@ pub(crate) fn blame_label(line: &BlameLine) -> String {
 }
 
 /// Age in at most four columns: `now`, `12m`, `3h`, `9d`, `4mo`, `2y`.
-fn compact_age(time: &chrono::DateTime<chrono::Utc>) -> String {
+pub(crate) fn compact_age(time: &chrono::DateTime<chrono::Utc>) -> String {
     let secs = (chrono::Utc::now() - *time).num_seconds().max(0);
     let minutes = secs / 60;
     let hours = minutes / 60;
@@ -349,6 +349,7 @@ mod tests {
             sha: "0123456789abcdef".to_string(),
             author: "Christopher Nelson".to_string(),
             time: Utc::now(),
+            ..Default::default()
         };
         let label = blame_label(&line);
         assert!(label.starts_with("0123456 Christophe "), "{label:?}");

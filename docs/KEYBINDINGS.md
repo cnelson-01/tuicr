@@ -203,6 +203,8 @@ considers files that pass the active filters.
 | `<leader>F` | Find in files: opens the command line with `find ` from any pane (`f` does the same in the diff, file tree and changes window) |
 | `<leader>a` | Toggle the blame gutter (also `:blame`, `:set blame!`) |
 | `<leader>A` | Load the commit that last changed the cursor line as the review (also `:blame-commit`); works with the gutter off |
+| `<leader>v` | Open the file under the cursor in the [code view](#code-view): the whole file with its blame, and the project's folder tree beside it (also `:code`). The same key comes back to the review |
+| `<leader>H` | The code view with the file's history open underneath (also `:history`) |
 | `<leader><` / `<leader>>` | Move the side-by-side divider left / right (also `<leader>,` / `<leader>.`, `:set split N`, or drag the `│`) |
 | `<leader>[` / `<leader>]` | Narrow / widen the file tree (also `:set treewidth N`, or drag its border) |
 | `<leader>0` | Reset the divider to 50/50 and the file tree to 20% |
@@ -499,7 +501,9 @@ being typed starts with a dot.
 | `:find` | Bring the last results back (or prompt when there are none) |
 | `:compare <base> <other>` (`:select`) | Load `base...other` as the review (what `other` has since the merge base) and narrow the log pane to those two refs. When `other` has nothing beyond `base` the reverse is loaded and the status bar says so. `:compare <other>` compares the current branch; `:compare A..B` is used as typed; bare `:compare` opens the branch picker |
 | `:blame` / `:annotate` / `:set blame!` | Toggle the blame gutter; `:set blame` / `:set noblame` set it |
-| `:history` | Show the commits touching the file under the cursor in the log pane |
+| `:code` / `:source` | Open the file under the cursor in the [code view](#code-view); typed there, go back to the review at the same file and line |
+| `:history` | The code view with the file's history: every commit that touched the file, and the file as each one left it |
+| `:history-log` | Show the commits touching the file under the cursor in the log pane |
 | `:set reviewed` | Show files already marked reviewed |
 | `:set noreviewed` | Hide files already marked reviewed |
 | `:set reviewed!` / `:reviewed` | Toggle files already marked reviewed |
@@ -561,9 +565,99 @@ is read one file at a time starting with the file under the cursor, so a big dif
 over a moment; lines that are not committed yet stay blank. Commit-range reviews blame at the
 range's newest commit, working-tree reviews at the working tree. Not available for PR reviews.
 
-`:history` opens the log pane filtered to the commits that touched the file under the
+`:history` opens the [code view](#code-view) with the file's history panel: the commits
+that touched the file under the cursor, and the file as each of them left it.
+
+`:history-log` opens the log pane filtered to the commits that touched the file under the
 cursor (`path:` filter); resting the cursor on one previews it, and `Esc` in the pane clears
-the filter again.
+the filter again. This is what `:history` did before the code view had a history of its own.
+
+## Code view
+
+`<leader>v` (or `:code`) leaves the diff for a view of the file itself, laid out like an IDE:
+the project's folder tree on the left, the whole file in the middle with an annotate gutter
+(date and author of the commit behind every line), and the file's history underneath when
+asked for. The review is untouched while you look around, and one key goes back to it.
+
+The file opens at the line the review's cursor was on, and at the revision the review
+shows: the working tree for staged and unstaged changes, the newest commit of a commit
+range. Lines the review changes carry a bar between the gutter and the line numbers, and
+the tree colours the files the review touches.
+
+**Getting back**
+
+| Key | Action |
+|-----|--------|
+| `q` / `Esc` | Back to the review, exactly as you left it. `Esc` steps out one layer at a time first: a go-to-file prompt, a search, the tree or history pane |
+| `<leader>v` / `:code` | Back to the review at the code view's file and line (when the review has that file) |
+| `Ctrl-o` or `<` | Back to the last place in the code view: the file, revision and line you were at before the last jump. Also `Alt-←`, `Alt-b` and `Backspace` |
+| `Ctrl-i` or `>` | Forward again. Also `Alt-→` and `Alt-f`. A terminal without the kitty keyboard protocol sends `Ctrl-i` as `Tab`, and a multiplexer such as zellij keeps `Ctrl-o` and the `Alt` arrows for itself: `<` and `>` work everywhere |
+| `w` | Back to the review's revision of the file, from any older revision |
+
+A jump is anything that moves you somewhere else: opening a file, showing another revision,
+`gg` / `G` / `:N`, a search. The list holds the last 100.
+
+**The file (middle pane)**
+
+| Key | Action |
+|-----|--------|
+| `j` / `k`, arrows, `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b`, `Space` | Move the cursor; page |
+| `gg` / `G`, `{N}G`, `:N` | Top / bottom / line N |
+| `Ctrl-e` / `Ctrl-y`, `zz` / `zt` / `zb` | Scroll without moving the cursor; put the cursor line at the centre / top / bottom |
+| `h` / `l`, `←` / `→` | Pan long lines |
+| `Enter` | Show the file as of the commit that last changed the cursor line, with that commit's lines marked. The cursor stays on the same line of code |
+| `p` | Show the file as it was before that commit: one step further back in the line's story. Press it again to keep going |
+| `o` | Load the line's commit as the review (leaves the code view) |
+| `y` | Copy the line's commit id |
+| `a` | Blame gutter on / off (also `:blame`) |
+| `]` / `[` (or `n` / `N`) | Next / previous changed block in the file |
+| `}` / `{` | Next / previous file of the review |
+| `/` then `n` / `N` | Search the file (same pattern rules as the diff search); `Esc` clears |
+| `f` | Go to a file by name: type part of it, `↑` / `↓` to choose, `Enter` to open |
+| `H` | File history panel on / off |
+| `e` | Edit the file at the cursor line in the [embedded editor](#embedded-editor) (or `$EDITOR`); leaving the editor comes back to the code view, re-read |
+| `Tab` / `Shift-Tab` | Move the keys between the tree, the file and the history; `<leader>h/j/k/l` go by direction |
+| `<leader>e` | Hide / show the folder tree |
+
+The line under the pane says who last changed the cursor line, when, and the commit's
+subject. The annotate gutter prints a commit once per run of lines and shades it by age:
+the file's newest commits stand out, old code recedes. Lines not committed yet say so.
+
+**The folder tree (left pane)**
+
+It lists every file git tracks at the shown revision, plus untracked files in the working
+tree. Files the review changes are coloured and carry their status letter; a folder holding
+one carries a dot.
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` | Move |
+| `Enter` / `Space` / `o` | Open the file; open or close the folder |
+| `l` / `h` | Open the folder, or step into it / close it, or step out to its parent |
+| `/` or `f` | Filter by name. The words you type must all match; failing that, the letters in order (`cdvw` finds `code_view.rs`) |
+
+**The history (bottom pane)**
+
+`H`, `<leader>H` or `:history` list every commit that touched the file, newest first,
+following the file across renames (up to 2000 commits).
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` | Move; the file above is shown as the commit under the cursor left it, with the lines that commit changed marked |
+| `Enter` | Keep that revision and give the keys to the file. `Ctrl-o` then returns to where you were before the history |
+| `o` | Load the commit as the review (leaves the code view) |
+| `y` | Copy the commit id |
+| `H` / `Esc` | Close the panel / give the keys back to the file |
+
+**Commands** typed in the code view: `:N` goes to line N, `:q` closes the code view (not
+tuicr), `:code` returns to the review at this file and line, `:blame` toggles the gutter,
+`:e` re-reads the file. Everything else runs as it does from the review.
+
+**Limits.** The code view reads; it does not comment. Go back to the review (`<leader>v`
+lands on the same line) to leave a comment. It needs a Git repository and is not offered
+for PR reviews, where the checkout may not be the PR's revision. Files over 4 MB and binary
+files are named, not shown. The mouse wheel scrolls the pane under the pointer, and a click
+places the cursor, opens a file or picks a revision.
 
 ## Find in files
 

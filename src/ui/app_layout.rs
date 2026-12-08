@@ -13,9 +13,9 @@ use crate::ui::inline_commit_selector::render_inline_commit_selector;
 use crate::ui::log_pane::render_log_pane;
 use crate::ui::selector::render_commit_select;
 use crate::ui::{
-    branch_picker, comment_panel, console, editor_pane, find_results, help_popup, merge_conflict,
-    palette, rebase_editor, repo_picker, stash_picker, status_bar, styles, submit_modals,
-    summary_popup, theme_picker,
+    branch_picker, code_view, comment_panel, console, editor_pane, find_results, help_popup,
+    merge_conflict, palette, rebase_editor, repo_picker, stash_picker, status_bar, styles,
+    submit_modals, summary_popup, theme_picker,
 };
 
 const FILE_LIST_MIN_HEIGHT: u16 = 4;
@@ -131,7 +131,12 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         .split(frame.area());
 
     status_bar::render_header(frame, app, chunks[0]);
-    render_main_content(frame, app, chunks[1]);
+    if app.code_view_active() {
+        // The code view stands in for the review's panes until it is left.
+        code_view::render_code_view(frame, app, chunks[1]);
+    } else {
+        render_main_content(frame, app, chunks[1]);
+    }
     if app.input_mode == InputMode::Console {
         console::render_console(frame, app, chunks[1]);
     }

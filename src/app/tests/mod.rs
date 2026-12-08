@@ -2,6 +2,7 @@ mod branch_moves_tests;
 mod change_navigation_tests;
 mod change_status_tests;
 mod changes_pane_tests;
+mod code_view_tests;
 mod comment_navigation_tests;
 mod commit_scoped_comment_tests;
 mod commit_selection_tests;

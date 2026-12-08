@@ -19,11 +19,11 @@ use tuicr::cli::parse_cli_args;
 use tuicr::config::IgnoreWhitespaceConfig;
 use tuicr::editor::{EditorCommand, EditorError, EditorLaunch, EditorSurface};
 use tuicr::handler::{
-    handle_branch_picker_action, handle_changes_pane_action, handle_command_action,
-    handle_comment_action, handle_comment_navigator_action, handle_commit_select_action,
-    handle_commit_selector_action, handle_confirm_action, handle_console_action,
-    handle_diff_action, handle_file_list_action, handle_find_results_action, handle_help_action,
-    handle_merge_conflict_action, handle_mouse_event, handle_palette_action,
+    handle_branch_picker_action, handle_changes_pane_action, handle_code_view_action,
+    handle_command_action, handle_comment_action, handle_comment_navigator_action,
+    handle_commit_select_action, handle_commit_selector_action, handle_confirm_action,
+    handle_console_action, handle_diff_action, handle_file_list_action, handle_find_results_action,
+    handle_help_action, handle_merge_conflict_action, handle_mouse_event, handle_palette_action,
     handle_rebase_editor_action, handle_repo_picker_action, handle_search_action,
     handle_stash_picker_action, handle_submit_action_picker_action, handle_submit_confirm_action,
     handle_submit_resolver_action, handle_summary_action, handle_theme_picker_action,
@@ -31,9 +31,9 @@ use tuicr::handler::{
 };
 use tuicr::input::catalog::Prefix;
 use tuicr::input::{
-    Action, map_changes_pane_mode, map_file_tree_mode_with_q_quits, map_file_tree_prompt_mode,
-    map_key_to_action_with_q_quits, map_log_pane_mode, map_target_filter_mode,
-    map_theme_picker_filter_mode,
+    Action, map_changes_pane_mode, map_code_view_filter_mode, map_file_tree_mode_with_q_quits,
+    map_file_tree_prompt_mode, map_key_to_action_with_q_quits, map_log_pane_mode,
+    map_target_filter_mode, map_theme_picker_filter_mode,
 };
 use tuicr::terminal_state::{TerminalFeatures, TerminalSession};
 use tuicr::theme::{is_syntax_theme_fallback_warning, resolve_theme_with_config};
@@ -560,6 +560,7 @@ fn main() -> anyhow::Result<()> {
         needs_redraw |= app.poll_changes_preview();
         needs_redraw |= app.poll_changes_pane_autoshow();
         needs_redraw |= app.poll_blame();
+        needs_redraw |= app.poll_code_view();
         needs_redraw |= app.poll_remote_op();
         needs_redraw |= app.poll_fetch_all();
         needs_redraw |= app.poll_status_probe();
@@ -743,6 +744,22 @@ fn main() -> anyhow::Result<()> {
                     // Handle pending z command for zz/zt/zb viewport positioning
                     if app.pending_prefix == Some(Prefix::Z) {
                         app.pending_prefix = None;
+                        if app.input_mode == InputMode::CodeView {
+                            // The code view has its own window to place.
+                            match key.code {
+                                crossterm::event::KeyCode::Char('z') => {
+                                    app.code_view_recenter(app::Recenter::Center)
+                                }
+                                crossterm::event::KeyCode::Char('t') => {
+                                    app.code_view_recenter(app::Recenter::Top)
+                                }
+                                crossterm::event::KeyCode::Char('b') => {
+                                    app.code_view_recenter(app::Recenter::Bottom)
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
                         match key.code {
                             crossterm::event::KeyCode::Char('z') => {
                                 app.center_cursor();
@@ -861,7 +878,34 @@ fn main() -> anyhow::Result<()> {
                             }
                             continue;
                         }
+                        // The code view keeps the leader keys that move
+                        // between panes and the one that leaves it; the
+                        // review's other leader keys act on panes that are
+                        // not on screen, so they are dropped.
+                        if app.input_mode == InputMode::CodeView {
+                            match key.code {
+                                crossterm::event::KeyCode::Char('v') => app.toggle_code_view(),
+                                crossterm::event::KeyCode::Char('H') => {
+                                    app.code_view_show_history()
+                                }
+                                crossterm::event::KeyCode::Char('e') => app.code_view_toggle_tree(),
+                                crossterm::event::KeyCode::Char(c @ ('h' | 'j' | 'k' | 'l')) => {
+                                    app.code_view_focus_dir(c)
+                                }
+                                crossterm::event::KeyCode::Char('p') => app.open_palette(),
+                                _ => {}
+                            }
+                            continue;
+                        }
                         match key.code {
+                            crossterm::event::KeyCode::Char('v') => {
+                                app.toggle_code_view();
+                                continue;
+                            }
+                            crossterm::event::KeyCode::Char('H') => {
+                                app.show_code_view_history();
+                                continue;
+                            }
                             crossterm::event::KeyCode::Char('e') => {
                                 app.toggle_file_list();
                                 continue;
@@ -1012,6 +1056,9 @@ fn main() -> anyhow::Result<()> {
                         || app.commit_filter_editing()
                     {
                         map_target_filter_mode(key)
+                    } else if app.code_view_filter_editing() {
+                        // The code view's go-to-file filter, likewise.
+                        map_code_view_filter_mode(key)
                     } else if app.input_mode == InputMode::Normal && app.file_tree_prompt_editing()
                     {
                         // An open file-tree prompt (`i`/`e`/`/`) captures all
@@ -1080,7 +1127,9 @@ fn main() -> anyhow::Result<()> {
                     // into `pending_count`, then a following motion either scales its
                     // inner count parameter or is dispatched repeatedly. `{count}G`
                     // jumps to source line `count` (already existing behaviour).
-                    if app.input_mode == InputMode::Normal {
+                    let code_view_keys =
+                        app.input_mode == InputMode::CodeView && !app.code_view_filter_editing();
+                    if app.input_mode == InputMode::Normal || code_view_keys {
                         match action {
                             Action::Digit(d) => {
                                 let n = app.pending_count.unwrap_or(0);
@@ -1092,7 +1141,14 @@ fn main() -> anyhow::Result<()> {
                             Action::GoToBottom if app.pending_count.is_some() => {
                                 let count = app.pending_count.unwrap().max(1);
                                 app.pending_count = None;
-                                app.go_to_source_line(count as u32, tuicr::model::LineSide::New);
+                                if code_view_keys {
+                                    app.code_view_goto_line(count);
+                                } else {
+                                    app.go_to_source_line(
+                                        count as u32,
+                                        tuicr::model::LineSide::New,
+                                    );
+                                }
                                 continue;
                             }
                             _ => {
@@ -1349,6 +1405,7 @@ fn dispatch_action(app: &mut App, action: Action) {
         InputMode::ThemePicker => handle_theme_picker_action(app, action),
         // The editor pane takes its input before any action is mapped.
         InputMode::Editor => {}
+        InputMode::CodeView => handle_code_view_action(app, action),
         InputMode::Normal => match app.focused_panel {
             FocusedPanel::FileList => handle_file_list_action(app, action),
             FocusedPanel::Comments => handle_comment_navigator_action(app, action),

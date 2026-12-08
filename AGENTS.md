@@ -40,7 +40,8 @@ src/
 │   ├── local_changes.rs # Stage/unstage file+hunk, discard (confirmed), commit/amend via the composer, stash picker
 │   ├── changes_pane.rs  # Changes window (`<leader>t`): working tree status rows, folds, stage/unstage/discard/commit per worktree (submodules nested)
 │   ├── find.rs          # Find in files (`:find`): rg / git grep runner, results state, jump-or-edit
-│   ├── blame.rs         # Blame gutter (`:blame`, lazy per-file cache keyed by content hash), `:history`, `<leader>A`
+│   ├── blame.rs         # Blame gutter (`:blame`, lazy per-file cache keyed by content hash), `:history-log`, `<leader>A`
+│   ├── code_view.rs     # Code view (`<leader>v`, `:code`, `:history`): CodeView state (project tree, one CodeDoc, history panel, jump list), worker jobs for blame / marks / history, every `code_view_*` action
 │   ├── layout.rs        # Side-by-side split %, file tree width %, splitter drag, zen mode, half-screen pans, ignore-whitespace
 │   ├── palette.rs       # Command palette (`Ctrl-p`): ranks the action catalog, runs entries by replaying their keys
 │   ├── git_ops.rs       # Merge / rebase onto / continue / skip, branch delete / rename / upstream, tag delete, push preview, header RepoStatus
@@ -81,6 +82,7 @@ src/
 │   │   ├── diff.rs      # get_working_tree_diff(), get_commit_range_diff()
 │   │   ├── status.rs    # `git status --porcelain=v2` → StatusEntry rows, submodule walk, per-worktree stage/unstage/discard/commit
 │   │   ├── fetch.rs     # fetch_remotes(root, mode): every remote of one repository, non-interactive, no backend and no working directory (`:fetch` and fetch-all); git_common_dir()
+│   │   ├── file_view.rs # What the code view reads, through the git CLI with the repo root only (Send, for worker threads): list_files, read_file, file_history (`--follow`), blame (porcelain), line marks of a commit / of the working tree
 │   │   └── context.rs   # fetch_context_lines() for gap expansion
 │   ├── hg/              # Mercurial backend (always compiled)
 │   │   └── mod.rs       # HgBackend: uses hg CLI, parses with diff_parser::Hg
@@ -170,6 +172,7 @@ src/
     ├── console.rs       # Git console view (`:console`)
     ├── repo_picker.rs   # Repo switcher modal (name, `~` path, age, fetch-all state per row)
     ├── changes_pane.rs  # Changes window renderer (groups, checkboxes, submodule state, nested rows)
+    ├── code_view.rs     # Code view renderer: folder tree, file with blame gutter / change bar / line numbers, details line, history panel
     └── styles.rs        # Color constants and style helper functions
 ```
 
@@ -243,6 +246,7 @@ Repository-managed agent integrations:
 - `RepoPicker` - repo switcher modal (`<leader>r`, `:repos`; state in `App::repo_picker`, code in `src/app/repos.rs` and `src/ui/repo_picker.rs`): every printable key filters, so only `Ctrl` chords and `Enter` / `Esc` act. `Enter` does not switch; it sets `App::pending_repo_switch`, which the main loop takes between events. The fullscreen selector (`CommitSelect`) takes the leader for `r` / `b` / `p` only, because every switch lands there
 - `MergeConflict` - fullscreen side-by-side merge conflict screen (state in `App::merge_view: Option<MergeView>`; opened from the selector's `· conflicts ·` pseudo-row or `:merge`; `w` writes resolutions and stages fully resolved files)
 - `Editor` - fullscreen embedded editor pane (state in `App::editor_pane`, `src/app/editor_pane.rs`). Every key, mouse and paste event goes to the pane before any tuicr handling (`App::editor_pane_takes`, checked first in the event loop), except `Ctrl-g`, which returns to the review. Entered only through `App::open_editor_pane`, which needs a pane factory; `main.rs` installs the Helix one (`helix::pane_factory`) when built with the `helix` feature, which is on by default. Without the feature no factory exists and every file goes to `$EDITOR`
+- `CodeView` - the code view (`<leader>v`, `:code`, `:history`; state in `App::code_view: Option<Box<CodeView>>`, `src/app/code_view.rs`, drawn by `src/ui/code_view.rs` in place of the main content). The view exists only while this is the mode or the mode being returned to (command line, search, help, palette, embedded editor all return here through their `*_return_mode`); `poll_code_view` drops it when the mode is `Normal`, so nothing else has to remember to. Keys map in `map_code_view_mode` to shared actions plus `Action::CodeView(CodeKey)`, and `handle_code_view_action` dispatches on `CodeFocus` (tree / code / history). It reads the repository through `vcs::git::file_view` only: blame, line marks and history run on worker threads that get the root and send back `CodeJob`s (drained by `poll_code_view`); syntax colours are incremental on the main thread (`CodeDoc::highlight_through`, a budget per tick and per frame) because the highlighter is not `Send`. Change marks come from the review's own hunks when the shown revision is the review's new side (`marks_from_diff_file`), else from a job. Every focus change goes through `CodeView::set_focus`, which is what turns a history preview into a jump-list entry; the jump list's index names the entry the view is at (`jumps.len()` = at the head, not in the list yet). Commands typed there go through `run_code_view_command` first (`:N`, `:q` closes the view, `:code` returns with a jump). The review is not touched until the view closes: `close_code_view(true)` moves the review's cursor to the view's file and line, `false` leaves it. Not offered for PR reviews or non-Git backends (`code_view_unavailable`)
 - `ThemePicker` - runtime `:theme` picker (`src/app/theme_picker.rs`, `src/ui/theme_picker.rs`): `j`/`k` live-previews a theme by reassigning `App::theme` (cheap, no extra invalidation — every renderer reads `&app.theme` per frame); `/` opens a filter draft (same shape as the file tree's `i`/`e`/`/` prompts, committed on `Enter`, discarded on `Esc` without touching the applied filter); `Enter` on the picker keeps the preview for the session — like every other `:set`/`:vim`/`:wrap` toggle it never writes `config.toml`; `Esc` on the picker reverts to a `Theme` snapshot taken on entry (`Theme` has a manual `Clone` impl since its `OnceLock` syntax-highlighter cache isn't `Clone`) `:theme <name>` applies directly without opening the picker.
 
 **ReviewSession** (`src/model/review.rs`):

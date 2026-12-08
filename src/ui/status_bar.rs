@@ -7,7 +7,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, DiffSource, FocusedPanel, InputMode, Message, MessageType};
+use crate::app::{App, CodeFocus, DiffSource, FocusedPanel, InputMode, Message, MessageType};
 use crate::theme::Theme;
 use crate::ui::commit_row::CURSOR_GLYPH;
 use crate::ui::styles;
@@ -467,6 +467,10 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
             InputMode::RebaseEditor => " REBASE ".to_string(),
             InputMode::ThemePicker => " THEME ".to_string(),
             InputMode::Editor => " EDITOR ".to_string(),
+            InputMode::CodeView => match app.pending_count {
+                Some(count) => format!(" CODE {count} "),
+                None => " CODE ".to_string(),
+            },
         };
 
         let mode_width = mode_str.width();
@@ -542,6 +546,14 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
     }
     if app.theme_picker_filtering() {
         return vec![pinned("\u{21b5} apply filter"), pinned("esc cancel filter")];
+    }
+    if app.code_view_filter_editing() {
+        return vec![
+            hint("type a file name"),
+            hint("\u{2191}/\u{2193} move"),
+            pinned("\u{21b5} open"),
+            pinned("esc cancel"),
+        ];
     }
     match app.input_mode {
         InputMode::Normal if app.log_pane_focused() => vec![
@@ -730,6 +742,40 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
         ],
         // Fullscreen: this bar is not drawn while the editor has the screen.
         InputMode::Editor => vec![pinned("^g review")],
+        InputMode::CodeView => match app.code_view.as_ref().map(|view| view.focus) {
+            Some(CodeFocus::Tree) => vec![
+                hint("j/k move"),
+                hint("\u{21b5} open"),
+                hint("h/l fold"),
+                hint("/ go to file"),
+                hint("tab pane"),
+                actions(),
+                pinned("esc file"),
+            ],
+            Some(CodeFocus::History) => vec![
+                hint("j/k revision"),
+                hint("\u{21b5} pin"),
+                hint("o review it"),
+                hint("y copy id"),
+                hint("H close"),
+                actions(),
+                pinned("esc file"),
+            ],
+            _ => vec![
+                hint("\u{21b5} line's commit"),
+                hint("p before it"),
+                hint("H history"),
+                hint("^o/< back"),
+                hint("a blame"),
+                hint("]/[ change"),
+                hint("}/{ review file"),
+                hint("f go to file"),
+                hint("e edit"),
+                hint("w review's version"),
+                actions(),
+                pinned("esc review"),
+            ],
+        },
     }
 }
 

@@ -718,8 +718,12 @@ pub enum InputMode {
     /// Fullscreen embedded editor (`app/editor_pane.rs`). Every key goes to
     /// the editor pane except `Ctrl-g`, which returns to the review.
     Editor,
+    /// Code view (`<leader>v`, `:code`): the folder tree, one whole file
+    /// with its blame, and the file's history, in place of the diff.
+    CodeView,
 }
 
+pub(crate) use blame::compact_age;
 pub use blame::{BLAME_WIDTH, BlameState, overlay_label};
 pub use branch_moves::{
     BranchMove, ChoiceOption, ChoicePrompt, ChoiceThen, HeadMove, HeadMoveKind, HeadPosition,
@@ -727,6 +731,10 @@ pub use branch_moves::{
 };
 pub use branches::{BranchPicker, BranchPickerPurpose};
 pub use changes_pane::{ChangesPane, ChangesRow};
+pub(crate) use code_view::highlight_for_frame;
+pub use code_view::{
+    CodeDoc, CodeFocus, CodeView, DocBody, FileBlame, HistoryPanel, ProjectTree, Recenter, TreeRow,
+};
 pub use console::ConsoleView;
 pub use editor_pane::{EditorPaneFiles, EditorPaneHost, EditorRoute};
 pub use fetch_all::{FetchAllJob, FetchAllRow, RepoFetchState};
@@ -1879,6 +1887,8 @@ pub struct App {
     pub find: FindState,
     /// Blame gutter state (`:blame`).
     pub blame: BlameState,
+    /// The code view (`<leader>v`), while it is open.
+    pub code_view: Option<Box<CodeView>>,
     /// The fetch / pull / push running on a worker thread, if any.
     pub remote_op: Option<RemoteOpInFlight>,
     /// The fetch-all run over the recent repositories (`:fetchall`): in
@@ -2374,6 +2384,7 @@ mod blame;
 mod branch_moves;
 mod branches;
 mod changes_pane;
+mod code_view;
 mod coloring;
 mod comment_vim;
 mod comments;
