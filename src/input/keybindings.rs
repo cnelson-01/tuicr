@@ -252,8 +252,11 @@ pub enum Action {
     SelectorFixup,
     /// Prompt `:reset <mode>` targeting the cursor commit (`x`).
     SelectorReset,
-    /// Prompt `:tag <name>` at the cursor commit (`t`).
+    /// Prompt `:tag <name>` at the cursor commit (`t`): a lightweight tag.
     SelectorTag,
+    /// Prompt `:tag -a <name>` at the cursor commit (`T`): an annotated
+    /// tag, whose message the composer then asks for.
+    SelectorTagAnnotated,
     /// Copy the cursor commit's full hash (`y`).
     SelectorCopyHash,
     /// Fetch every remote and refresh the log (`F`).
@@ -899,6 +902,7 @@ fn map_commit_select_mode_with_q_quits(key: KeyEvent, leader_key: char, q_quits:
         (KeyCode::Char('f'), KeyModifiers::NONE) => Action::SelectorFixup,
         (KeyCode::Char('x'), KeyModifiers::NONE) => Action::SelectorReset,
         (KeyCode::Char('t'), KeyModifiers::NONE) => Action::SelectorTag,
+        (KeyCode::Char('T'), _) => Action::SelectorTagAnnotated,
         (KeyCode::Char('y'), KeyModifiers::NONE) => Action::SelectorCopyHash,
         (KeyCode::Char('F'), _) => Action::SelectorFetch,
         (KeyCode::Char('S'), _) => Action::SelectorShowBranch,
@@ -945,6 +949,7 @@ pub fn map_log_pane_mode(key: KeyEvent, leader_key: char, q_quits: bool) -> Acti
         (KeyCode::Char('f'), KeyModifiers::NONE) => Action::SelectorFixup,
         (KeyCode::Char('x'), KeyModifiers::NONE) => Action::SelectorReset,
         (KeyCode::Char('t'), KeyModifiers::NONE) => Action::SelectorTag,
+        (KeyCode::Char('T'), _) => Action::SelectorTagAnnotated,
         (KeyCode::Char('y'), KeyModifiers::NONE) => Action::SelectorCopyHash,
         (KeyCode::Char('F'), _) => Action::SelectorFetch,
         (KeyCode::Char('S'), _) => Action::SelectorShowBranch,

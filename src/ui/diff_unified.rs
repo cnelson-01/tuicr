@@ -3121,6 +3121,7 @@ mod remote_comments_snapshot_tests {
         app.snapshot_local_edit_baseline(&crate::editor::EditorTarget {
             path: path.clone(),
             line: None,
+            column: None,
             label: "src.rs".to_string(),
         });
         std::fs::write(&path, "ONE\ntwo\nthree\nfour\n").unwrap();
@@ -3224,6 +3225,7 @@ mod remote_comments_snapshot_tests {
         app.snapshot_local_edit_baseline(&crate::editor::EditorTarget {
             path: path.clone(),
             line: None,
+            column: None,
             label: "src.rs".to_string(),
         });
         std::fs::write(&path, "same\ntwo\n").unwrap();

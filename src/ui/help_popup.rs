@@ -11,10 +11,15 @@ use crate::app::App;
 use crate::ui::styles;
 
 pub fn render_message_details(frame: &mut Frame, app: &mut App) {
-    let Some(message) = app.message.as_ref() else {
-        return;
+    // The view's own content (`:lsp`, a symbol's info) when it has some,
+    // else the current error.
+    let (title, content, is_error) = match app.details_content() {
+        Some((title, text)) => (title, text, false),
+        None => match app.message.as_ref() {
+            Some(message) => ("Messages".to_string(), message.content.clone(), true),
+            None => return,
+        },
     };
-    let content = message.content.clone();
     let theme = &app.theme;
     let area = frame.area();
 
@@ -25,12 +30,13 @@ pub fn render_message_details(frame: &mut Frame, app: &mut App) {
         .border_style(styles::border_style(theme, true));
     let inner = block.inner(area);
 
+    let fg = if is_error {
+        theme.message_error_fg
+    } else {
+        theme.fg_primary
+    };
     let paragraph = Paragraph::new(content.as_str())
-        .style(
-            Style::default()
-                .fg(theme.message_error_fg)
-                .bg(theme.panel_bg),
-        )
+        .style(Style::default().fg(fg).bg(theme.panel_bg))
         .wrap(Wrap { trim: false });
     app.help_state.total_lines = paragraph.line_count(inner.width);
     app.help_state.viewport_height = inner.height as usize;
@@ -50,7 +56,7 @@ pub fn render_message_details(frame: &mut Frame, app: &mut App) {
     };
     frame.render_widget(
         block.title(format!(
-            " Messages (j/k scroll, q/Esc close){scroll_indicator} "
+            " {title} (j/k scroll, q/Esc close){scroll_indicator} "
         )),
         area,
     );
@@ -605,6 +611,73 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(""),
         Line::from(Span::styled(
+            "Code Intelligence (C/C++)",
+            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  <leader>d ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Go to the definition of a symbol on the cursor line (also `:def [name]`); clangd starts on first use",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  <leader>u ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("List its usages (also `:usages [name]`, `:refs`)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  <leader>i ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Show its type or signature (also `:info [name]`, `:hover`); `:info!` shows everything",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  1-9 a-z   ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Pick the symbol when the line has several (Enter = first, Esc cancels); a click on the line picks the one under it",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  \u{21b5} / e     ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "In a result list: jump in the diff (or open $EDITOR at line and column) / always the editor",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :lsp      ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Status: clangd, the compile database in use, where the state lives; `:lsp restart`, `:lsp stop`",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :lsp cmake",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                " Configure with CMake outside the repository to get a compile database (`:lsp cmake -G Ninja ...`)",
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
             "Local Changes (staged / unstaged reviews)",
             Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         )),
@@ -639,6 +712,15 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
             ),
             Span::raw(
                 "Commit the index: opens the message box (`:commit <msg>` inline; `:commit!` amends)",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :amend    ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Amend HEAD. Away from a working-tree review it rewords HEAD's message only, as `<leader>R` does from anywhere",
             ),
         ]),
         Line::from(vec![
@@ -770,7 +852,16 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw(
-                "Check out the cursor commit's branch (or the commit, detached); v revert, R reword, D drop, f fixup, x reset, t tag, y copy hash",
+                "Check out the cursor commit's branch (or the commit, detached); v revert, R reword, D drop, f fixup, x reset, y copy hash",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  t / T     ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Tag the cursor commit: t lightweight (a name only), T annotated (asks for a message; `:tag -a NAME -m MSG` inline)",
             ),
         ]),
         Line::from(vec![
@@ -1250,7 +1341,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 "  y         ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Yank: mouse selection if any, else review to clipboard"),
+            Span::raw("Copy all comments (the review) to clipboard; a mouse selection if there is one"),
         ]),
         Line::from(vec![
             Span::styled(
@@ -1407,7 +1498,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 "  :clip     ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Copy review to clipboard"),
+            Span::raw("Copy all comments (the review) to clipboard"),
         ]),
         Line::from(vec![
             Span::styled(

@@ -1270,6 +1270,7 @@ fn editor_target(path: &std::path::Path) -> EditorTarget {
     EditorTarget {
         path: path.to_path_buf(),
         line: None,
+        column: None,
         label: path.display().to_string(),
     }
 }

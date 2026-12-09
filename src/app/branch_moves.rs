@@ -116,6 +116,9 @@ pub enum ChoiceThen {
         head_move: HeadMove,
         files: Vec<String>,
     },
+    /// Which symbol on the cursor line to look up; the choices are in
+    /// `App::lsp` (`src/app/lsp.rs`).
+    LspSymbol,
 }
 
 /// A prompt answered with one key out of several (`ConfirmAction::Choice`).
@@ -973,7 +976,7 @@ impl App {
 
     // ── The choice prompt ────────────────────────────────────────────────
 
-    fn open_choice(&mut self, prompt: ChoicePrompt) {
+    pub(in crate::app) fn open_choice(&mut self, prompt: ChoicePrompt) {
         self.pending_choice = Some(prompt);
         self.pending_confirm = Some(ConfirmAction::Choice);
         self.input_mode = InputMode::Confirm;
@@ -1007,6 +1010,7 @@ impl App {
             ChoiceThen::InTheWay { head_move, files } => {
                 self.carry_head_move(head_move, files, key == 's');
             }
+            ChoiceThen::LspSymbol => self.lsp_pick_symbol(key),
         }
     }
 
@@ -1023,8 +1027,10 @@ impl App {
         match self.pending_choice.take() {
             Some(prompt) => {
                 self.input_mode = prompt.return_mode;
-                if let ChoiceThen::InTheWay { head_move, .. } = prompt.then {
-                    self.keep_undo(head_move);
+                match prompt.then {
+                    ChoiceThen::InTheWay { head_move, .. } => self.keep_undo(head_move),
+                    ChoiceThen::LspSymbol => self.lsp_cancel_pick(),
+                    ChoiceThen::Reset { .. } => {}
                 }
             }
             None => self.input_mode = InputMode::Normal,

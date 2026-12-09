@@ -11,6 +11,7 @@ pub mod handler;
 pub mod hash;
 pub mod helix;
 pub mod input;
+pub mod lsp;
 pub mod model;
 pub mod output;
 pub mod persistence;

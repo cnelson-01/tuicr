@@ -167,12 +167,12 @@ pub const ENTRIES: &[Entry] = &[
     e(Diff, "Review", "v / V", "Select lines (comment, stage, copy)", Keys("V")),
     e(Diff, "Review", "i", "Edit the comment at the cursor", Keys("i")),
     e(Diff, "Review", "dd", "Delete the comment at the cursor", Keys("dd")),
-    e(Diff, "Review", "y", "Copy the review to the clipboard", Keys("y")),
+    e(Diff, "Review", "y", "Copy all comments (export the review) to the clipboard", Keys("y")),
     e(Diff, "Review", "Y", "Copy the comment at the cursor", Keys("Y")),
     e(Global, "Review", ":summary", "List pending comments", Cmd("summary")),
     e(Global, "Review", ":reviewed", "Show / hide reviewed files", Cmd("reviewed")),
     e(Global, "Review", ":w", "Save the review", Cmd("w")),
-    e(Global, "Review", ":clip", "Copy the review to the clipboard", Cmd("clip")),
+    e(Global, "Review", ":clip", "Copy all comments (export the review) to the clipboard", Cmd("clip")),
     e(Global, "Review", ":clearc", "Delete every comment (prefills; Enter runs)", Prompt("clearc")),
     e(Global, "Review", ":clear", "Delete every comment and reviewed mark (prefills)", Prompt("clear")),
     e(Diff, "Review", "V then s", "Suggest a change for the selected lines", Keys("V")),
@@ -204,7 +204,8 @@ pub const ENTRIES: &[Entry] = &[
     e(Global, "Local changes", ":discard", "Discard every change to the file", Cmd("discard")),
     e(Global, "Local changes", ":stage", "Stage the reviewed files", Cmd("stage")),
     e(Global, "Local changes", ":commit", "Commit the index (opens the message editor)", Cmd("commit")),
-    e(Global, "Local changes", ":amend", "Amend HEAD", Cmd("amend")),
+    e(Global, "Local changes", ":amend", "Amend HEAD; away from a working-tree review, its message only", Cmd("amend")),
+    e(Global, "Local changes", "<leader>R", "Amend HEAD's message: reword the last commit from any view", Keys("<leader>R")),
     e(Global, "Local changes", ":stash", "Stash the working tree", Cmd("stash")),
     e(Global, "Local changes", ":stash pop", "Restore the newest stash", Cmd("stash pop")),
     e(Global, "Local changes", ":stashes", "Stash picker", Cmd("stashes")),
@@ -257,7 +258,8 @@ pub const ENTRIES: &[Entry] = &[
     e(Log, "Commit", "y", "Copy the commit hash", Keys("y")),
     e(Log, "Commit", "c", "Check out the branch / commit", Keys("c")),
     e(Log, "Commit", "n", "New branch at the commit", Keys("n")),
-    e(Log, "Commit", "t", "Tag the commit", Keys("t")),
+    e(Log, "Commit", "t", "Tag the commit (lightweight)", Keys("t")),
+    e(Log, "Commit", "T", "Tag the commit with a message (annotated)", Keys("T")),
     e(Log, "Commit", "p", "Cherry-pick onto the current branch", Keys("p")),
     e(Log, "Commit", "v", "Revert the commit", Keys("v")),
     e(Log, "Commit", "R", "Reword the commit message", Keys("R")),
@@ -271,7 +273,8 @@ pub const ENTRIES: &[Entry] = &[
     e(Log, "Commit", "a", "Abort the operation in progress", Keys("a")),
     e(Global, "Commit", ":undo", "Put a reset or rebase back, else undo the last commit", Cmd("undo")),
     e(Global, "Commit", ":reset", "Reset keep / hard / mixed / soft (asks without a mode)", Prompt("reset ")),
-    e(Global, "Commit", ":tag NAME", "Tag a commit", Prompt("tag ")),
+    e(Global, "Commit", ":tag NAME", "Lightweight tag on a commit", Prompt("tag ")),
+    e(Global, "Commit", ":tag -a NAME", "Annotated tag: asks for the message (or -m MESSAGE inline)", Prompt("tag -a ")),
     e(Global, "Commit", ":tag -d NAME", "Delete a tag", Prompt("tag -d ")),
     // ── Branches ─────────────────────────────────────────────────────────
     e(Global, "Branches", "<leader>b", "Branch picker", Keys("<leader>b")),
@@ -317,6 +320,18 @@ pub const ENTRIES: &[Entry] = &[
     e(Global, "Help", ":console", "Git console: the commands tuicr ran", Cmd("console")),
     // ── Search ───────────────────────────────────────────────────────────
     e(Global, "Find", "<leader>F", "Find in files (from any pane)", Keys("<leader>F")),
+    // ── Code intelligence (C/C++, through clangd) ────────────────────────
+    e(Diff, "Code", "<leader>d", "Go to the definition of a symbol on the line (C/C++)", Keys("<leader>d")),
+    e(Diff, "Code", "<leader>u", "Find usages of a symbol on the line (C/C++)", Keys("<leader>u")),
+    e(Diff, "Code", "<leader>i", "Symbol info: the type or signature (C/C++)", Keys("<leader>i")),
+    e(Global, "Code", ":def NAME", "Go to the definition of the named symbol (on the line, else anywhere)", Prompt("def ")),
+    e(Global, "Code", ":usages NAME", "Find usages of the named symbol on the line", Prompt("usages ")),
+    e(Global, "Code", ":info NAME", "Symbol info for the named symbol on the line", Prompt("info ")),
+    e(Global, "Code", ":info!", "Symbol info in full: documentation, parameters, size", Cmd("info!")),
+    e(Global, "Code", ":lsp", "Code intelligence status: clangd, compile database, state directory", Cmd("lsp")),
+    e(Global, "Code", ":lsp restart", "Restart clangd (looks for the compile database again)", Cmd("lsp restart")),
+    e(Global, "Code", ":lsp stop", "Stop clangd until the next lookup", Cmd("lsp stop")),
+    e(Global, "Code", ":lsp cmake", "Configure with CMake outside the repository to get a compile database", Prompt("lsp cmake")),
     // ── Merge view ───────────────────────────────────────────────────────
     e(Merge, "Merge", "o / t / b", "Take ours / theirs / both", Cmd("merge")),
     e(Merge, "Merge", "u", "Unresolve the conflict", Cmd("merge")),
@@ -625,6 +640,55 @@ mod tests {
             .expect("the e row");
 
         assert_eq!(open.desc, "Open the file in the editor at this line");
+    }
+
+    #[test]
+    fn code_intelligence_leader_keys_are_listed_once_and_collide_with_nothing() {
+        // The keys shown for a leader action, one row each in a scope. (A
+        // mode of its own may reuse one: `<leader>v` opens the code view
+        // from the review and goes back from inside it.)
+        let shown: Vec<(Scope, &str)> = ENTRIES
+            .iter()
+            .filter(|entry| entry.keys.starts_with("<leader>"))
+            .map(|entry| (entry.scope, entry.keys))
+            .collect();
+        for (i, row) in shown.iter().enumerate() {
+            assert!(
+                !shown[..i].contains(row),
+                "{} is listed for two different actions",
+                row.1
+            );
+        }
+        for key in ["d", "u", "i"] {
+            let rows: Vec<&Entry> = ENTRIES
+                .iter()
+                .filter(|entry| matches!(entry.run, Keys(k) if k == format!("<leader>{key}")))
+                .collect();
+            assert_eq!(rows.len(), 1, "<leader>{key}");
+            assert_eq!(rows[0].scope, Diff);
+            assert_eq!(rows[0].group, "Code");
+        }
+        // The which-key popup offers them after the leader.
+        let next = continuations(Prefix::Leader);
+        for key in ["d", "u", "i"] {
+            assert_eq!(next.iter().filter(|(k, _)| k == key).count(), 1, "{key}");
+        }
+    }
+
+    #[test]
+    fn code_intelligence_commands_have_descriptions() {
+        for name in [
+            "def",
+            "usages",
+            "info",
+            "info!",
+            "lsp",
+            "lsp restart",
+            "lsp stop",
+            "lsp cmake",
+        ] {
+            assert!(command_description(name).is_some(), ":{name}");
+        }
     }
 
     #[test]

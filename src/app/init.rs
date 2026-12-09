@@ -724,6 +724,8 @@ impl App {
             changes_pane_wanted: false,
             submodule_vcs: None,
             find: FindState::default(),
+            lsp: LspState::default(),
+            details: None,
             blame: BlameState::default(),
             code_view: None,
             remote_op: None,

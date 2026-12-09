@@ -330,12 +330,27 @@ pub(crate) fn build_fetch_all_span(
 pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let theme = &app.theme;
 
-    // Right-aligned slot priority: active message > fetch-all count >
+    // Right-aligned slot priority: active message > code-intelligence
+    // spinner (a lookup or `:lsp cmake` in flight) > fetch-all count >
     // pr-flow spinners (submit/reload/range) > remote-comments loading hint
     // > modified indicator. Surfaces the most important transient state
     // without crowding the hints on the left.
     let (right_span, right_width) = if app.message.is_some() {
         build_message_span(app.message.as_ref(), theme)
+    } else if let Some((label, elapsed)) = app.lsp_activity() {
+        let glyph = crate::ui::selector::pr_open_spinner_glyph(elapsed);
+        let content = format!(" {glyph} {label} ");
+        let width = content.width();
+        (
+            Span::styled(
+                content,
+                Style::default()
+                    .fg(theme.message_info_fg)
+                    .bg(theme.message_info_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            width,
+        )
     } else if let Some(progress) = app.fetch_all_progress() {
         build_fetch_all_span(progress, theme)
     } else if let Some(submit) = app.pr_submit_state.as_ref() {
@@ -568,7 +583,7 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
             hint("D drop"),
             hint("v revert"),
             hint("x reset"),
-            hint("t tag"),
+            hint("t/T tag"),
             hint("F fetch"),
             hint("S branch"),
             hint("/ filter"),
@@ -588,34 +603,46 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
             actions(),
             pinned("? help"),
         ],
-        InputMode::Normal if app.focused_panel == FocusedPanel::FileList => vec![
-            hint("j/k move"),
-            hint("\u{21b5} open"),
-            hint("i/e filter"),
-            hint("I/E clear"),
-            hint("/ find"),
-            hint("r reviewed"),
-            hint("s/u stage"),
-            hint(format!("{leader}[ {leader}] width")),
-            actions(),
-            pinned("? help"),
-        ],
-        InputMode::Normal => vec![
-            hint("j/k move"),
-            hint("n/N change"),
-            hint("]/[ hunk"),
-            hint("}/{ file"),
-            hint("h/l pan"),
-            hint("c comment"),
-            hint("r reviewed"),
-            hint("s/S stage"),
-            hint(format!("{leader}g log")),
-            hint(format!("{leader}b branches")),
-            hint(format!("{leader}r repos")),
-            hint(format!("{leader} more")),
-            actions(),
-            pinned("? help"),
-        ],
+        InputMode::Normal if app.focused_panel == FocusedPanel::FileList => {
+            let mut hints = vec![
+                hint("j/k move"),
+                hint("\u{21b5} open"),
+                hint("i/e filter"),
+                hint("I/E clear"),
+                hint("/ find"),
+                hint("r reviewed"),
+                hint("s/u stage"),
+                hint(format!("{leader}[ {leader}] width")),
+            ];
+            hints.extend(copy_review_hint(app));
+            hints.push(actions());
+            hints.push(pinned("? help"));
+            hints
+        }
+        InputMode::Normal => {
+            let mut hints = vec![hint("j/k move")];
+            hints.extend(comment_at_cursor_hints(app));
+            hints.extend([
+                hint("n/N change"),
+                hint("]/[ hunk"),
+                hint("}/{ file"),
+                hint("h/l pan"),
+                hint("c comment"),
+            ]);
+            hints.extend(code_intelligence_hints(app, &leader));
+            hints.extend([
+                hint("r reviewed"),
+                hint("s/S stage"),
+                hint(format!("{leader}g log")),
+                hint(format!("{leader}b branches")),
+                hint(format!("{leader}r repos")),
+                hint(format!("{leader} more")),
+            ]);
+            hints.extend(copy_review_hint(app));
+            hints.push(actions());
+            hints.push(pinned("? help"));
+            hints
+        }
         InputMode::Command => vec![
             pinned("tab complete"),
             pinned("\u{21b5} execute"),
@@ -640,7 +667,16 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
             .pending_choice
             .iter()
             .flat_map(|choice| choice.options.iter())
-            .map(|option| pinned(format!("{} {}", option.key, option.label)))
+            .map(|option| {
+                // The symbol picker's answers have no short name; the
+                // symbol itself stands in.
+                let name = if option.label.is_empty() {
+                    option.description.as_str()
+                } else {
+                    option.label
+                };
+                pinned(format!("{} {name}", option.key))
+            })
             .chain([pinned("\u{21b5} default"), pinned("esc cancel")])
             .collect(),
         InputMode::Confirm => vec![pinned("y yes"), pinned("n no")],
@@ -777,6 +813,44 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
             ],
         },
     }
+}
+
+/// Once the review holds a comment, say how to copy all of them and how many
+/// there are. Pinned: it is the step that ends a review, and nothing else on
+/// screen names it. Only where `y` means that (the log's `y` copies a hash).
+fn copy_review_hint(app: &App) -> Option<Hint> {
+    if app.copy_review_key() != "y" {
+        return None;
+    }
+    let count = app.session.comment_count();
+    (count > 0).then(|| pinned(format!("y copy review ({count})")))
+}
+
+/// What the keys do to the comment under the diff cursor, listed right after
+/// the movement keys so they survive a narrow bar. A locked comment (already
+/// submitted) can only be copied.
+fn comment_at_cursor_hints(app: &App) -> Vec<Hint> {
+    if app.focused_panel != FocusedPanel::Diff || !app.cursor_on_comment() {
+        return Vec::new();
+    }
+    if app.cursor_on_locked_comment() {
+        vec![hint("Y copy comment")]
+    } else {
+        vec![hint("i edit"), hint("dd delete"), hint("Y copy comment")]
+    }
+}
+
+/// Where the diff is on a C-family file and code intelligence is on, the
+/// keys that look a symbol up. Decided from the file's name alone: showing
+/// the hint starts nothing.
+fn code_intelligence_hints(app: &App, leader: &str) -> Vec<Hint> {
+    if !app.lsp_hints_apply() {
+        return Vec::new();
+    }
+    vec![
+        hint(format!("{leader}d def")),
+        hint(format!("{leader}u usages")),
+    ]
 }
 
 /// Join hints with ` · `, dropping unpinned ones from the end until the
@@ -987,7 +1061,8 @@ mod header_snapshot_tests {
     //! Drives the full `render_header` against ratatui's `TestBackend`
     //! and asserts on the produced character grid.
 
-    use crate::app::{App, DiffSource, InputMode, PullRequestDiffSource};
+    use super::{fit_hints, mode_hints};
+    use crate::app::{App, DiffSource, FocusedPanel, InputMode, PullRequestDiffSource};
     use crate::error::Result as TuicrResult;
     use crate::error::TuicrError;
     use crate::forge::traits::{ForgeRepository, PrSessionKey};
@@ -1474,6 +1549,87 @@ mod header_snapshot_tests {
             None,
         )
         .expect("build local app")
+    }
+
+    fn add_review_comment(app: &mut App) {
+        use crate::review_store::{AddCommentRequest, CommentTarget, add_comment_to_session};
+        let request = AddCommentRequest {
+            target: CommentTarget::Review,
+            content: "needs a test".to_string(),
+            comment_type: app.comment_type.clone(),
+            author: app.username.clone(),
+            commit_id: None,
+        };
+        add_comment_to_session(&mut app.session, request).expect("add a review comment");
+        app.rebuild_annotations();
+    }
+
+    fn hint_texts(app: &App) -> Vec<String> {
+        mode_hints(app).into_iter().map(|h| h.text).collect()
+    }
+
+    #[test]
+    fn should_offer_copy_review_only_once_there_is_a_comment() {
+        let mut app = build_local_app(DiffSource::WorkingTree, "abc1234");
+        app.focused_panel = FocusedPanel::Diff;
+        assert!(
+            !hint_texts(&app)
+                .iter()
+                .any(|h| h.starts_with("y copy review")),
+            "nothing to copy yet"
+        );
+
+        add_review_comment(&mut app);
+
+        for panel in [FocusedPanel::Diff, FocusedPanel::FileList] {
+            app.focused_panel = panel;
+            let hints = mode_hints(&app);
+            let copy = hints
+                .iter()
+                .find(|h| h.text == "y copy review (1)")
+                .expect("the copy hint with the comment count");
+            assert!(copy.pinned, "it has to survive a narrow bar");
+            assert!(fit_hints(&hints, 45).contains("y copy review (1)"));
+        }
+    }
+
+    #[test]
+    fn should_not_offer_y_for_the_review_where_y_copies_a_hash() {
+        let mut app = build_local_app(DiffSource::WorkingTree, "abc1234");
+        add_review_comment(&mut app);
+        app.focused_panel = FocusedPanel::CommitSelector;
+
+        assert_eq!(app.copy_review_key(), ":clip");
+        assert!(
+            !hint_texts(&app)
+                .iter()
+                .any(|h| h.starts_with("y copy review"))
+        );
+    }
+
+    #[test]
+    fn should_list_comment_keys_while_the_cursor_is_on_a_comment() {
+        let mut app = build_local_app(DiffSource::WorkingTree, "abc1234");
+        app.focused_panel = FocusedPanel::Diff;
+        add_review_comment(&mut app);
+        let comment_row = app
+            .line_annotations
+            .iter()
+            .position(|a| matches!(a, crate::app::AnnotatedLine::ReviewComment { .. }))
+            .expect("the review comment is annotated");
+
+        app.diff_state.cursor_line = comment_row;
+        let on_comment = hint_texts(&app);
+        assert_eq!(
+            &on_comment[..4],
+            ["j/k move", "i edit", "dd delete", "Y copy comment"]
+        );
+
+        // Off the comment the bar goes back to the navigation keys.
+        app.diff_state.cursor_line = app.line_annotations.len();
+        let off_comment = hint_texts(&app);
+        assert_eq!(off_comment[1], "n/N change");
+        assert!(!off_comment.iter().any(|h| h == "i edit"));
     }
 
     #[test]

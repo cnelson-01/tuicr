@@ -1056,6 +1056,14 @@ pub trait VcsBackend: Send {
         ))
     }
 
+    /// An annotated tag `name` at `target`: a tag object of its own, with
+    /// a tagger, a date and `message`.
+    fn create_annotated_tag(&self, _name: &str, _target: &str, _message: &str) -> Result<()> {
+        Err(crate::error::TuicrError::UnsupportedOperation(
+            "Tagging is not supported for this VCS".into(),
+        ))
+    }
+
     /// The full message of commit `id`.
     fn commit_message(&self, _id: &str) -> Result<String> {
         Err(crate::error::TuicrError::UnsupportedOperation(

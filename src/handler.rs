@@ -143,6 +143,14 @@ const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec::new(&["set changes"], CommandKind::SetChangesVisible(true)),
     CommandSpec::new(&["set nochanges"], CommandKind::SetChangesVisible(false)),
     CommandSpec::new(&["find", "grep"], CommandKind::FindResults),
+    CommandSpec::new(&["def"], CommandKind::Lsp(LspCommand::Definition)),
+    CommandSpec::new(&["usages", "refs"], CommandKind::Lsp(LspCommand::Usages)),
+    CommandSpec::new(&["info", "hover"], CommandKind::Lsp(LspCommand::Info)),
+    CommandSpec::new(&["info!", "hover!"], CommandKind::Lsp(LspCommand::InfoFull)),
+    CommandSpec::new(&["lsp", "lsp status"], CommandKind::Lsp(LspCommand::Status)),
+    CommandSpec::new(&["lsp restart"], CommandKind::Lsp(LspCommand::Restart)),
+    CommandSpec::new(&["lsp stop"], CommandKind::Lsp(LspCommand::Stop)),
+    CommandSpec::new(&["lsp cmake"], CommandKind::Lsp(LspCommand::Cmake)),
     CommandSpec::new(
         &["blame", "set blame!", "annotate"],
         CommandKind::ToggleBlame,
@@ -290,6 +298,8 @@ enum CommandKind {
     ToggleChanges,
     SetChangesVisible(bool),
     FindResults,
+    /// C/C++ code intelligence: `:def`, `:usages`, `:info`, `:lsp ...`.
+    Lsp(LspCommand),
     ToggleBlame,
     SetBlame(bool),
     /// `:code`: the code view on the file under the cursor.
@@ -313,6 +323,54 @@ enum CommandKind {
     Submit(SubmitEvent),
     Comments(PrCommentsVisibility),
     ThemePicker,
+}
+
+/// A code-intelligence command. The lookups act on the diff cursor line
+/// and take an optional symbol name; `Cmake` takes extra CMake arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LspCommand {
+    Definition,
+    Usages,
+    Info,
+    /// `:info!`: the whole text, not the one-line summary.
+    InfoFull,
+    Status,
+    Restart,
+    Stop,
+    Cmake,
+}
+
+/// The argument forms: `:def NAME`, `:usages NAME` (`:refs`), `:info NAME`
+/// (`:hover`, and both with `!`), `:lsp cmake ARGS`.
+fn parse_lsp_command(cmd: &str) -> Option<(LspCommand, &str)> {
+    const FORMS: &[(&str, LspCommand)] = &[
+        ("def ", LspCommand::Definition),
+        ("usages ", LspCommand::Usages),
+        ("refs ", LspCommand::Usages),
+        ("info! ", LspCommand::InfoFull),
+        ("hover! ", LspCommand::InfoFull),
+        ("info ", LspCommand::Info),
+        ("hover ", LspCommand::Info),
+        ("lsp cmake ", LspCommand::Cmake),
+    ];
+    FORMS.iter().find_map(|(prefix, command)| {
+        cmd.strip_prefix(prefix)
+            .map(|argument| (*command, argument.trim()))
+    })
+}
+
+fn run_lsp_command(app: &mut App, command: LspCommand, argument: &str) {
+    let name = Some(argument).filter(|name| !name.is_empty());
+    match command {
+        LspCommand::Definition => app.lsp_definition(name),
+        LspCommand::Usages => app.lsp_usages(name),
+        LspCommand::Info => app.lsp_info(name, false),
+        LspCommand::InfoFull => app.lsp_info(name, true),
+        LspCommand::Status => app.lsp_show_status(),
+        LspCommand::Restart => app.lsp_restart(),
+        LspCommand::Stop => app.lsp_stop(),
+        LspCommand::Cmake => app.lsp_cmake(argument),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,6 +517,8 @@ pub fn handle_mouse_event(app: &mut App, event: MouseEvent) {
                 && let Some(point) = app.cell_to_sel_point(pos.x, pos.y)
             {
                 app.visual_selection = Some(VisualSelection::collapsed(point));
+                // A symbol lookup on this row takes the identifier clicked.
+                app.note_diff_click(point);
                 if let Some(idx) = app.diff_annotation_at_screen_row(pos.y) {
                     app.move_cursor_to_annotation(idx);
                 }
@@ -971,7 +1031,8 @@ pub fn handle_command_action(app: &mut App, action: Action) {
             } else if let Some(args) = cmd.strip_prefix("tag ") {
                 let args = args.to_string();
                 app.create_tag(&args);
-                CommandAfterDispatch::ExitCommandMode
+                // `:tag -a NAME` opens the composer for the message.
+                history_after_dispatch(app)
             } else if let Some(args) = cmd
                 .strip_prefix("compare ")
                 .or_else(|| cmd.strip_prefix("select "))
@@ -987,6 +1048,13 @@ pub fn handle_command_action(app: &mut App, action: Action) {
                 let query = query.to_string();
                 app.exit_command_mode();
                 app.find_in_files(&query);
+                CommandAfterDispatch::KeepMode
+            } else if let Some((command, argument)) = parse_lsp_command(&cmd) {
+                let argument = argument.to_string();
+                // Leave the command line first: a lookup may open the
+                // symbol picker or the results, which must not be undone.
+                app.exit_command_mode();
+                run_lsp_command(app, command, &argument);
                 CommandAfterDispatch::KeepMode
             } else if let Some(name) = cmd.strip_prefix("theme ") {
                 let name = name.trim();
@@ -1403,7 +1471,7 @@ fn dispatch_command(app: &mut App, kind: CommandKind) -> CommandAfterDispatch {
             history_after_dispatch(app)
         }
         CommandKind::RewordCommit => {
-            app.start_reword_composer();
+            app.reword_command();
             if app.input_mode == InputMode::Comment {
                 CommandAfterDispatch::KeepMode
             } else {
@@ -1510,6 +1578,11 @@ fn dispatch_command(app: &mut App, kind: CommandKind) -> CommandAfterDispatch {
         CommandKind::ClearEdits => {
             app.clear_local_edits();
             CommandAfterDispatch::ExitCommandMode
+        }
+        CommandKind::Lsp(command) => {
+            app.exit_command_mode();
+            run_lsp_command(app, command, "");
+            CommandAfterDispatch::KeepMode
         }
         CommandKind::FindResults => {
             app.reopen_find_results();
@@ -2241,7 +2314,8 @@ fn handle_local_target_action(app: &mut App, action: Action) {
         Action::SelectorDrop => app.request_drop_commit(),
         Action::SelectorFixup => app.fixup_cursor_commit(),
         Action::SelectorReset => app.start_reset_prompt(),
-        Action::SelectorTag => app.start_tag_prompt(),
+        Action::SelectorTag => app.start_tag_prompt(false),
+        Action::SelectorTagAnnotated => app.start_tag_prompt(true),
         Action::SelectorCopyHash => app.copy_cursor_commit_hash(),
         Action::SelectorFetch => app.start_remote_op(RemoteOp::Fetch),
         Action::SelectorShowBranch => app.open_branch_picker_for_log(),
@@ -2686,7 +2760,8 @@ fn handle_log_pane_action(app: &mut App, action: Action) {
         Action::SelectorDrop => app.request_drop_commit(),
         Action::SelectorFixup => app.fixup_cursor_commit(),
         Action::SelectorReset => app.start_reset_prompt(),
-        Action::SelectorTag => app.start_tag_prompt(),
+        Action::SelectorTag => app.start_tag_prompt(false),
+        Action::SelectorTagAnnotated => app.start_tag_prompt(true),
         Action::SelectorCopyHash => app.copy_cursor_commit_hash(),
         Action::SelectorFetch => app.start_remote_op(RemoteOp::Fetch),
         Action::SelectorShowBranch => app.open_branch_picker_for_log(),

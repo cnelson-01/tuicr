@@ -22,12 +22,23 @@ pub(super) fn render_find_results(frame: &mut Frame, app: &mut App, area: Rect) 
     } else {
         String::new()
     };
-    let title = format!(
-        " Find \u{00b7} \"{}\" \u{00b7} {count} hit{}{cap} \u{00b7} {} ",
-        find.query,
-        if count == 1 { "" } else { "s" },
-        find.tool
-    );
+    let title = match &find.title {
+        // Not a search: the list names itself.
+        Some(title) => {
+            let note = find
+                .note
+                .as_ref()
+                .map(|note| format!(" \u{00b7} {note}"))
+                .unwrap_or_default();
+            format!(" {title}{cap}{note} ")
+        }
+        None => format!(
+            " Find \u{00b7} \"{}\" \u{00b7} {count} hit{}{cap} \u{00b7} {} ",
+            find.query,
+            if count == 1 { "" } else { "s" },
+            find.tool
+        ),
+    };
     let block = Block::default()
         .title(title)
         .borders(Borders::ALL)

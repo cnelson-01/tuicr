@@ -738,13 +738,14 @@ pub use code_view::{
 pub use console::ConsoleView;
 pub use editor_pane::{EditorPaneFiles, EditorPaneHost, EditorRoute};
 pub use fetch_all::{FetchAllJob, FetchAllRow, RepoFetchState};
-pub use find::{FIND_MAX_HITS, FindHit, FindState};
+pub use find::{FIND_MAX_HITS, FindHit, FindState, ResultList};
 pub use git_ops::{GitThen, PendingGit, RepoStatus};
 pub use history::HistoryAction;
 pub use launch::{LaunchSettings, MIN_WIDTH_FOR_FILE_LIST};
 pub use layout::SPLIT_STEP_PCT;
-pub use local_changes::{CommitComposer, DiscardTarget, StashPicker};
+pub use local_changes::{CommitComposer, DiscardTarget, StashPicker, TagDraft};
 pub use local_edits::{LocalEditMark, LocalEditedFile, LocalEdits};
+pub use lsp::{DetailsView, LspOp, LspPending, LspState};
 pub use palette::Palette;
 pub use rebase_editor::{RebaseEditor, RebaseRow};
 pub use remote::{RemoteOp, RemoteOpAnswer, RemoteOpInFlight};
@@ -964,7 +965,8 @@ pub enum ConfirmAction {
     /// `CopyAndQuit` this returns to the selector instead of quitting.
     DeleteSession,
     /// Answer `App::pending_choice` with one of its keys (how to reset,
-    /// what to do with changes in the way of a move).
+    /// what to do with changes in the way of a move, which symbol on the
+    /// line to look up).
     Choice,
 }
 
@@ -1854,7 +1856,9 @@ pub struct App {
     /// means no list is kept, which is what every test gets unless it
     /// points this at a file of its own.
     pub recent_repos_path: Option<PathBuf>,
-    /// Start point for the next `:branch <name>`, set by `n` in a selector.
+    /// Start point for the next `:branch <name>` or `:tag <name>`, set by
+    /// `n` / `t` / `T` in a selector. Good for the command line that key
+    /// opened only: leaving the command line clears it.
     pub pending_branch_start: Option<String>,
     /// Active log filter (`/` in the log pane or selector); `None` shows the
     /// full history.
@@ -1883,8 +1887,15 @@ pub struct App {
     /// Backend opened on the submodule a `DiffSource::Submodule` review
     /// reads through; dropped with the review.
     pub submodule_vcs: Option<Box<dyn VcsBackend>>,
-    /// Last find-in-files search and its hits (`:find`).
+    /// Last find-in-files search and its hits (`:find`), or the last list
+    /// of code-intelligence results.
     pub find: FindState,
+    /// C/C++ code intelligence (`src/app/lsp.rs`). Holds nothing until the
+    /// first lookup or `:lsp` command.
+    pub lsp: LspState,
+    /// What `InputMode::MessageDetails` shows instead of the current
+    /// error: the `:lsp` status, a symbol's full info.
+    pub details: Option<DetailsView>,
     /// Blame gutter state (`:blame`).
     pub blame: BlameState,
     /// The code view (`<leader>v`), while it is open.
@@ -2407,6 +2418,7 @@ mod layout;
 mod local_changes;
 mod local_edits;
 mod log_pane;
+mod lsp;
 mod modes;
 mod navigation;
 mod palette;

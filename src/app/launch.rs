@@ -213,6 +213,9 @@ impl App {
                 self.toggle_single_file_view();
             }
             self.export = cfg.resolved_export();
+            // Only the settings are kept: nothing of code intelligence runs
+            // until a lookup or an `:lsp` command asks for it.
+            self.lsp.config = cfg.resolved_lsp();
             if cfg.cursor_line == Some(false) {
                 self.cursor_line_highlight = false;
             }

@@ -84,6 +84,14 @@ comments_header = "## Local tuicr Comments"
 remote_comments_header = "## Existing GitHub Comments"
 legend = true
 session_header = true
+
+[lsp]
+enabled = true
+clangd = "clangd"
+args = []
+compile_commands = "build/compile_commands.json" # omitted: searched for
+jobs = 2                                         # omitted: a quarter of the cores, 2 to 4
+background_index = true
 ```
 
 ## Options
@@ -135,6 +143,8 @@ session_header = true
 | `backend`                  | `libgit2`    | Git backend: `libgit2` or `cli`. Sparse-checkout repos auto-route to `cli`.                                                                                |
 | `comment_types`            | (none)       | Comment categories. Untyped by default. See [Comment types](#comment-types).                                                                               |
 | `export_legend`            | `true`       | Include the `Comment types:` legend in the exported review. Superseded by `legend` under [Export](#export).                                                |
+
+The `[forge]`, `[export]` and `[lsp]` sections have their own tables: see [Forge](#forge), [Export](#export) and [Code intelligence](#code-intelligence).
 
 ## Whitespace comparison
 
@@ -369,6 +379,64 @@ The example above produces an export that opens directly on the comment list:
 ### Relationship to `export_legend`
 
 The top-level `export_legend` key predates this section and still works. When both are set, `legend` wins. When `[export]` omits `legend`, `export_legend` stays in force, so adding an `[export]` block to trim the intro will not switch the legend back on.
+
+## Code intelligence
+
+Settings under the `[lsp]` section control C, C++ and Objective-C code intelligence (go to definition, find usages, symbol info), which tuicr gets from [clangd](https://clangd.llvm.org). clangd is not bundled: install it yourself (it ships with Xcode's command line tools and with LLVM). Nothing is started until you first use one of these commands, and with `enabled = false` nothing ever is.
+
+The keys (`<leader>d`, `<leader>u`, `<leader>i`) and commands (`:def`, `:usages`, `:info`, `:lsp`) are described in [KEYBINDINGS.md](KEYBINDINGS.md#code-intelligence-cc).
+
+```toml
+[lsp]
+clangd = "/opt/homebrew/opt/llvm/bin/clangd"
+compile_commands = "build-arm"
+jobs = 2
+```
+
+| Key                | Default     | Description |
+| ------------------ | ----------- | ----------- |
+| `enabled`          | `true`      | Whether code intelligence is available. `false` turns the commands into a message and never starts clangd. |
+| `clangd`           | `clangd`    | The clangd program: a name looked up on `PATH`, or a path (`~/` is your home directory). |
+| `args`             | `[]`        | Extra clangd arguments, appended after tuicr's own. An argument that names one of tuicr's defaults replaces it (`"--log=verbose"`, `"-j=8"`). `--compile-commands-dir` and `--pch-storage` are tuicr's to set and are ignored here. |
+| `compile_commands` | (searched)  | The compile database to use: a `compile_commands.json`, or the directory holding one. Relative paths are taken from the repository root; `~/` is your home directory. Set, it wins over anything the search finds; if it turns out unusable, the search runs as if it were unset. |
+| `jobs`             | cores / 4   | clangd worker threads (`-j`), which is also how many files it indexes at once. Unset, a quarter of the cores, at least 2 and at most 4. Must be 1 or more. |
+| `background_index` | `true`      | Let clangd index the whole project in the background, so definitions and usages in files you have not opened are found. `false` keeps answers to the files tuicr has shown clangd. |
+
+A key of the wrong type is ignored with a startup warning and the rest of the section still applies.
+
+### The compile database
+
+clangd needs to know how each file is compiled, which it reads from a `compile_commands.json`. tuicr looks for one, in this order of preference:
+
+1. `compile_commands` from the config, when set and usable.
+2. The most recently modified of: `compile_commands.json` at the repository root, one directory down (`build/`), two directories down (`out/Debug/`), and the one `:lsp cmake` generated. Hidden directories, `node_modules` and `target` are not searched.
+
+A database is usable when it parses and its first entry names a directory and a file that exist on this machine. That turns down databases written inside a container, whose paths are the container's.
+
+With no database, clangd still answers for what it can see from one file: symbols defined in it and in headers beside it. `:lsp` says which database is in use, why, and which were turned down.
+
+For a CMake project, `:lsp cmake [cmake arguments]` generates a database without touching the repository: it runs `cmake [your arguments] -S <repo> -B <state>/cmake-build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` from the repository root, then restarts clangd. Your arguments come first so that nothing in them can move the build directory back into the repository; `-S`, `-B` and the arguments that make `cmake` do something other than configure (`--build`, `--install`, `-P`, `-E`, ...) are refused. Configuring executes the project's CMake code, so tuicr never does it unasked.
+
+### Where it keeps its files
+
+tuicr and the clangd it starts write nothing into the repository under review: no `.cache/clangd`, no `compile_commands.json`, no build directory. Everything goes to a state directory per repository:
+
+| Platform | State directory                                    |
+| -------- | -------------------------------------------------- |
+| macOS    | `~/Library/Caches/tuicr/lsp/<repo>-<hash>/`        |
+| Linux    | `$XDG_CACHE_HOME/tuicr/lsp/<repo>-<hash>/` (default: `~/.cache/tuicr/lsp/…`) |
+| Windows  | `%LOCALAPPDATA%\tuicr\cache\lsp\<repo>-<hash>\` |
+
+`<repo>` is the worktree's directory name and `<hash>` the first 12 hex digits of the SHA-256 of its full path, so two checkouts of one project keep separate state. Inside it:
+
+| Path                        | Contents                                                           |
+| --------------------------- | ------------------------------------------------------------------ |
+| `cdb/compile_commands.json` | A link to the database in use (a copy where links are unavailable). |
+| `cdb/.cache/clangd/index/`  | clangd's background index.                                         |
+| `cmake-build/`              | The `:lsp cmake` build directory.                                  |
+| `clangd.log`, `cmake.log`   | What clangd wrote to stderr this run, and the last `:lsp cmake` output. |
+
+Set the environment variable `TUICR_LSP_STATE_DIR` to keep the per-repository directories somewhere else (it replaces the `…/tuicr/lsp` part). A location inside the repository is refused. The state is a cache: deleting it costs a re-index.
 
 ## .tuicrignore
 

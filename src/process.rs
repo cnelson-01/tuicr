@@ -28,10 +28,25 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_command_output_env(program, current_dir, args, &[])
+}
+
+/// [`run_command_output`] with `envs` added to the child's environment.
+pub fn run_command_output_env<I, S>(
+    program: &str,
+    current_dir: Option<&Path>,
+    args: I,
+    envs: &[(&str, &str)],
+) -> CommandOutputResult<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut command = Command::new(program);
     if let Some(current_dir) = current_dir {
         command.current_dir(current_dir);
     }
+    command.envs(envs.iter().copied());
 
     // git invocations land in the console (`:console`).
     let args: Vec<S> = args.into_iter().collect();

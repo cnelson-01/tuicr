@@ -1192,6 +1192,7 @@ impl App {
                             label: root.join(&file.path).display().to_string(),
                             path: root.join(&file.path),
                             line: line.map(|l| l as u32),
+                            column: None,
                         })
                     }
                     Err(err) => Outcome::WriteFailed(format!("{}: {err}", file.path.display())),

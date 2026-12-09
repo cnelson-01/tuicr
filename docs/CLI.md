@@ -181,6 +181,7 @@ out to.
 | `EDITOR` | Editor used by `e` and `:edit` when the embedded editor is not (it is turned off, tuicr runs with `--stdout`, the file is a read-only PR copy, or tuicr was built without it). The config `editor` setting wins; `vi` is the last resort |
 | `COLORTERM` | Read by the embedded editor: `truecolor` or `24bit` turns its 24-bit colour on. tuicr also turns it on when its own theme paints in 24-bit colour |
 | `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Locate the config directory. See [CONFIG.md](CONFIG.md) |
+| `TUICR_LSP_STATE_DIR` | Directory for C/C++ code-intelligence state (clangd's index and log, the `:lsp cmake` build), one subdirectory per repository. Replaces the default under the user cache directory; a location inside the reviewed repository is refused. See [CONFIG.md](CONFIG.md#code-intelligence) |
 | `TUICR_PROFILE` | Write a startup/render profile log. See below |
 | `TUICR_PROFILE_FILE` | Path for that log, overriding the default location |
 | `AZURE_DEVOPS_SERVER_URL` | Hostname of a self-hosted Azure DevOps Server / TFS so its remotes are recognized as Azure DevOps. Requires a PAT. See [AZURE.md](AZURE.md) |

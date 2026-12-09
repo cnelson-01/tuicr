@@ -835,6 +835,14 @@ impl VcsBackend for GitBackend {
         run_git_command(&self.info().root_path, &["tag", name, target]).map(|_| ())
     }
 
+    fn create_annotated_tag(&self, name: &str, target: &str, message: &str) -> Result<()> {
+        run_git_command(
+            &self.info().root_path,
+            &["tag", "-a", "-m", message, name, target],
+        )
+        .map(|_| ())
+    }
+
     fn commit_message(&self, id: &str) -> Result<String> {
         run_git_command(&self.info().root_path, &["log", "-1", "--format=%B", id])
     }

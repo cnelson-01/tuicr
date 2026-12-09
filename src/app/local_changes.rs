@@ -86,12 +86,22 @@ impl DiscardTarget {
     }
 }
 
+/// An annotated tag waiting on its message in the composer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagDraft {
+    pub name: String,
+    /// The commit (or any revision) the tag goes on.
+    pub target: String,
+}
+
 /// The comment composer is doubling as a commit message editor: for a new
-/// commit, an amend, or a reword of `reword`.
+/// commit, an amend, a reword of `reword`, or the message of the annotated
+/// tag in `tag`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitComposer {
     pub amend: bool,
     pub reword: Option<String>,
+    pub tag: Option<TagDraft>,
     /// Mode to hand back to when the composer closes (the fullscreen
     /// selector when a reword started there).
     pub return_mode: InputMode,
@@ -498,14 +508,21 @@ impl App {
     /// `:commit` / `:commit!`: open the comment composer as the commit
     /// message editor. Amending pre-fills the current HEAD message. With
     /// the changes window open the commit goes to the worktree its cursor
-    /// is in; otherwise it needs a working-tree review on screen.
+    /// is in; otherwise a new commit needs a working-tree review on screen.
+    /// An amend from any other view (a commit, a range, a PR) edits HEAD's
+    /// message alone: what is staged is not on screen there, so it is not
+    /// swept in.
     pub fn start_commit_composer(&mut self, amend: bool) {
         if self.changes_pane.is_some() {
             self.changes_commit(amend);
             return;
         }
         if self.hunk_scope().is_none() && self.submodule_review_path().is_none() {
-            self.set_error("Commit needs a working-tree review (staged / unstaged changes)");
+            if amend {
+                self.start_head_reword_composer();
+            } else {
+                self.set_error("Commit needs a working-tree review (staged / unstaged changes)");
+            }
             return;
         }
         let repo = self.submodule_review_path().unwrap_or_default();
@@ -519,6 +536,7 @@ impl App {
         self.commit_composer = Some(CommitComposer {
             amend,
             reword: None,
+            tag: None,
             return_mode: InputMode::Normal,
             repo: repo.to_path_buf(),
         });
@@ -550,6 +568,10 @@ impl App {
         self.exit_comment_mode();
         if composer.return_mode == InputMode::CommitSelect {
             self.input_mode = InputMode::CommitSelect;
+        }
+        if let Some(tag) = composer.tag {
+            self.create_annotated_tag(&tag.name, &tag.target, &message);
+            return;
         }
         match composer.reword {
             Some(id) => self.reword_commit(&id, &message),

@@ -566,6 +566,32 @@ impl App {
     /// review thread. Remote threads are read-only in v1; surfaced as a
     /// distinct condition so the handler can produce a clearer message than
     /// the generic "no comment at cursor".
+    /// Whether the diff cursor sits on one of the review's own comments (not
+    /// a forge thread). Cheap enough for the status bar to ask every frame:
+    /// the annotation kind is checked before the comment is looked up.
+    pub fn cursor_on_comment(&self) -> bool {
+        matches!(
+            self.line_annotations.get(self.diff_state.cursor_line),
+            Some(
+                AnnotatedLine::ReviewComment { .. }
+                    | AnnotatedLine::FileComment { .. }
+                    | AnnotatedLine::LineComment { .. }
+            )
+        ) && self.find_comment_at_cursor().is_some()
+    }
+
+    /// The quickest way to copy the whole review from the focused pane: `y`
+    /// where it means that, `:clip` where `y` is taken (the log and the
+    /// commit selector copy a hash with it).
+    pub fn copy_review_key(&self) -> &'static str {
+        let y_copies_review = !self.log_pane_focused()
+            && matches!(
+                self.focused_panel,
+                FocusedPanel::Diff | FocusedPanel::FileList | FocusedPanel::Comments
+            );
+        if y_copies_review { "y" } else { ":clip" }
+    }
+
     pub fn cursor_on_remote_thread(&self) -> bool {
         matches!(
             self.line_annotations.get(self.diff_state.cursor_line),
@@ -1138,6 +1164,14 @@ impl App {
         if let Some(error) = autosave_error {
             self.set_error(error);
         } else {
+            // Saving is when the next step is worth naming: the hint line is
+            // hidden while a message shows.
+            if !message.starts_with("Error:") {
+                message = format!(
+                    "{message} \u{00b7} {} copies the review",
+                    self.copy_review_key()
+                );
+            }
             self.set_message(message);
         }
         self.rebuild_annotations();

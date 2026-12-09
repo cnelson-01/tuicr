@@ -181,6 +181,7 @@ fn target(root: &Path, rel: &str) -> EditorTarget {
     EditorTarget {
         path: root.join(rel),
         line: None,
+        column: None,
         label: rel.to_string(),
     }
 }
@@ -291,6 +292,7 @@ fn no_baseline_outside_the_repo_or_in_a_submodule_or_merge_review() {
     app.snapshot_local_edit_baseline(&EditorTarget {
         path: dir.path().join("snapshot.rs"),
         line: None,
+        column: None,
         label: "snapshot.rs".into(),
     });
     assert!(app.local_edits.is_empty());

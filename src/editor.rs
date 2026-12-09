@@ -22,6 +22,9 @@ pub struct EditorTarget {
     pub path: PathBuf,
     /// One-based source line to request from editors that support it.
     pub line: Option<u32>,
+    /// One-based column on that line, in characters, for editors that take
+    /// one (Helix). Ignored without a line.
+    pub column: Option<u32>,
     /// What the status bar calls the opened file. A snapshot lives at a
     /// temp-dir path nobody wants to read, so the App supplies the repository
     /// path here, plus the revision when it is not the worktree's.
@@ -60,7 +63,8 @@ impl EditorCommand {
     ///
     /// For example,
     /// `vim -f` with line 42 becomes `vim -f +42 /repo/src/main.rs`,
-    /// while `code` becomes `code --goto /repo/src/main.rs:42`.
+    /// while `code` becomes `code --goto /repo/src/main.rs:42`. Helix with
+    /// a column as well becomes `hx /repo/src/main.rs:42:7`.
     pub fn from_editor(editor: &str, target: &EditorTarget) -> Self {
         let mut parts = shlex::split(editor)
             .filter(|parts| !parts.is_empty())
@@ -68,12 +72,18 @@ impl EditorCommand {
         let program = parts.remove(0);
         let mut args: Vec<OsString> = parts.into_iter().map(OsString::from).collect();
 
-        match (editor_family(&program), target.line) {
-            (EditorFamily::PlusLine, Some(line)) => {
+        match (editor_family(&program), target.line, target.column) {
+            // Helix takes a column only in the `path:line:col` form.
+            (EditorFamily::Helix, Some(line), Some(column)) => {
+                let mut arg = target.path.as_os_str().to_os_string();
+                arg.push(format!(":{line}:{}", column.max(1)));
+                args.push(arg);
+            }
+            (EditorFamily::PlusLine | EditorFamily::Helix, Some(line), _) => {
                 args.push(OsString::from(format!("+{line}")));
                 args.push(target.path.as_os_str().to_os_string());
             }
-            (EditorFamily::GotoLine, Some(line)) => {
+            (EditorFamily::GotoLine, Some(line), _) => {
                 args.push(OsString::from("--goto"));
                 args.push(OsString::from(format!("{}:{line}", target.path.display())));
             }
@@ -239,6 +249,8 @@ fn is_windowed_editor(program: &str) -> bool {
 enum EditorFamily {
     /// Opens a source line with `$editor +NN $file`.
     PlusLine,
+    /// Helix: `+NN $file` for a line, `$file:NN:CC` for a line and column.
+    Helix,
     /// Opens a source line with `$editor --goto $file:NN`.
     GotoLine,
     /// Has no known line syntax; opens with `$editor $file`.
@@ -258,7 +270,8 @@ fn editor_family(program: &str) -> EditorFamily {
         .and_then(|name| name.to_str())
         .unwrap_or(program);
     match name {
-        "vi" | "vim" | "nvim" | "nano" | "emacs" | "emacsclient" | "hx" => EditorFamily::PlusLine,
+        "vi" | "vim" | "nvim" | "nano" | "emacs" | "emacsclient" => EditorFamily::PlusLine,
+        "hx" | "helix" => EditorFamily::Helix,
         "code" | "code-insiders" | "codium" | "cursor" => EditorFamily::GotoLine,
         _ => EditorFamily::Plain,
     }
@@ -317,7 +330,15 @@ mod tests {
         EditorTarget {
             path: PathBuf::from("/repo/src/main.rs"),
             line,
+            column: None,
             label: "src/main.rs".to_string(),
+        }
+    }
+
+    fn target_at(line: u32, column: u32) -> EditorTarget {
+        EditorTarget {
+            column: Some(column),
+            ..target(Some(line))
         }
     }
 
@@ -336,6 +357,43 @@ mod tests {
             assert_eq!(command.program, editor);
             assert_eq!(args(&command), vec!["+42", "/repo/src/main.rs"]);
         }
+    }
+
+    #[test]
+    fn helix_receives_line_and_column_after_the_path() {
+        for editor in ["hx", "helix", "/opt/homebrew/bin/hx"] {
+            let command = EditorCommand::from_editor(editor, &target_at(42, 7));
+            assert_eq!(command.program, editor);
+            assert_eq!(args(&command), vec!["/repo/src/main.rs:42:7"]);
+        }
+        // Its own arguments stay in front.
+        let command = EditorCommand::from_editor("hx --vsplit", &target_at(42, 7));
+        assert_eq!(args(&command), vec!["--vsplit", "/repo/src/main.rs:42:7"]);
+    }
+
+    #[test]
+    fn helix_without_a_column_keeps_the_plus_line_form() {
+        for editor in ["hx", "helix"] {
+            let command = EditorCommand::from_editor(editor, &target(Some(42)));
+            assert_eq!(args(&command), vec!["+42", "/repo/src/main.rs"]);
+        }
+        // A column means nothing without a line.
+        let no_line = EditorTarget {
+            column: Some(7),
+            ..target(None)
+        };
+        let command = EditorCommand::from_editor("hx", &no_line);
+        assert_eq!(args(&command), vec!["/repo/src/main.rs"]);
+    }
+
+    #[test]
+    fn other_editors_ignore_the_column() {
+        let command = EditorCommand::from_editor("vim", &target_at(42, 7));
+        assert_eq!(args(&command), vec!["+42", "/repo/src/main.rs"]);
+        let command = EditorCommand::from_editor("code", &target_at(42, 7));
+        assert_eq!(args(&command), vec!["--goto", "/repo/src/main.rs:42"]);
+        let command = EditorCommand::from_editor("zed", &target_at(42, 7));
+        assert_eq!(args(&command), vec!["/repo/src/main.rs"]);
     }
 
     #[cfg(unix)]

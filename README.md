@@ -35,6 +35,10 @@
   the project's folder tree beside it and the file's history underneath. `Enter` on a line
   shows the file as of the commit that last changed it, `Ctrl-o` jumps back, `q` returns to
   the review.
+- C/C++ code intelligence in the diff through clangd: go to definition, find usages and
+  symbol info for a symbol on the cursor line (`;d` / `;u` / `;i`). clangd starts on first
+  use and writes nothing into the repository: its index, and the compile database
+  `:lsp cmake` can generate, live in tuicr's cache directory.
 - Works with git, jj, and mercurial. Reviews uncommitted changes, commit ranges, or any GitHub PR,
   GitLab MR, Gitea PR, Bitbucket PR, Azure DevOps PR, or Gerrit change.
 
@@ -335,8 +339,8 @@ on Windows. Local themes may reference a local `syntax_theme = "my-syntax.tmThem
 syntax highlighting. A ready-to-copy example lives at [`examples/tuicr-teal.toml`](examples/tuicr-teal.toml)
 with its matching [`examples/tuicr-teal-syntax.tmTheme`](examples/tuicr-teal-syntax.tmTheme) syntax theme.
 
-Full options, theme resolution precedence, `comment_types` semantics, and `.tuicrignore` rules in
-[docs/CONFIG.md](docs/CONFIG.md).
+Full options, theme resolution precedence, `comment_types` semantics, the `[lsp]` section
+(clangd for C/C++ code intelligence) and `.tuicrignore` rules in [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Keybindings
 
@@ -368,7 +372,7 @@ and its keys, or `?` for the full reference.
 | `;v` | Code view: the whole file with blame, the folder tree and (`;H`) the file's history; `;v` or `q` comes back. [Keys](docs/KEYBINDINGS.md#code-view) |
 | `Enter` / `p` (code view) | Show the file as of the commit that last changed the line / as it was before that commit |
 | `Ctrl-o` / `Ctrl-i` (code view) | Back / forward through the places visited (`<` / `>` too, for terminals and multiplexers that keep the `Ctrl` keys) |
-| `y` | Copy review to clipboard |
+| `y` | Copy all comments (the review) to clipboard |
 | `:edit` | Open focused file in the embedded editor or `$EDITOR` |
 | `:set embedded_editor!` | Switch `e` between the embedded editor and `$EDITOR` for the session |
 | `:q!` | Quit even with unsaved buffers in the embedded editor |
@@ -386,6 +390,10 @@ and its keys, or `?` for the full reference.
 | `F` / `S` in the log | Fetch every remote / show one branch, picked from the branch list |
 | `:set mouse!` | Hand the mouse to the terminal (a plain drag selects text) or take it back |
 | `;t` | Changes window: working tree status with staging, discard and commit (submodules nested) |
+| `;R` / `:amend` | Reword the last commit from any view (HEAD's message only; staged changes stay staged) |
+| `t` / `T` in the log | Tag the cursor commit: lightweight / annotated (asks for the message); `:tag [-a] NAME [COMMIT] [-m MSG]` |
+| `;d` / `;u` / `;i` | C/C++: definition, usages, info for a symbol on the cursor line (`:def`, `:usages`, `:info [name]`); several symbols on the line open a one-key picker |
+| `:lsp` | Code intelligence status (clangd, compile database); `:lsp restart`, `:lsp stop`, `:lsp cmake [args]` generates a compile database outside the repository |
 | `Ctrl-l` | Redraw the whole screen |
 | `?` | Toggle full help |
 

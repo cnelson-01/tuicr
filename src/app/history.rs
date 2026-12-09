@@ -30,6 +30,82 @@ impl HistoryAction {
     }
 }
 
+/// What `:tag ...` asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) struct TagRequest {
+    pub name: String,
+    /// The commit named on the command line, if one was.
+    pub target: Option<String>,
+    pub annotated: bool,
+    /// The message given with `-m`.
+    pub message: Option<String>,
+}
+
+const TAG_USAGE: &str = "Usage: :tag [-a] <name> [commit] [-m <message>]";
+
+/// Parse the arguments of `:tag`. `-a` asks for an annotated tag; `-m`
+/// takes the rest of the line as its message and implies `-a`, as it does
+/// for git. A message wrapped in quotes out of shell habit loses them.
+pub(in crate::app) fn parse_tag_args(args: &str) -> std::result::Result<TagRequest, String> {
+    let mut annotated = false;
+    let mut message = None;
+    let mut positional: Vec<&str> = Vec::new();
+    let mut rest = args.trim();
+    while !rest.is_empty() {
+        let (word, tail) = match rest.split_once(char::is_whitespace) {
+            Some((word, tail)) => (word, tail.trim_start()),
+            None => (rest, ""),
+        };
+        match word {
+            "-a" | "--annotate" => annotated = true,
+            "-m" | "--message" => {
+                annotated = true;
+                let text = unquote(tail.trim());
+                if !text.is_empty() {
+                    message = Some(text.to_string());
+                }
+                break;
+            }
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown tag option {flag} \u{00b7} {TAG_USAGE}"));
+            }
+            other => positional.push(other),
+        }
+        rest = tail;
+    }
+    let (name, target) = match positional.as_slice() {
+        [name] => (*name, None),
+        [name, target] => (*name, Some(target.to_string())),
+        _ => return Err(TAG_USAGE.to_string()),
+    };
+    Ok(TagRequest {
+        name: name.to_string(),
+        target,
+        annotated,
+        message,
+    })
+}
+
+/// `text` without one pair of matching quotes around it.
+fn unquote(text: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote)) {
+            return inner.trim();
+        }
+    }
+    text
+}
+
+/// How a message names a tag's target: a hash shortened, anything else (a
+/// branch, `HEAD`, `v1~2`) as it was typed.
+fn target_label(target: &str) -> &str {
+    if target.len() >= 7 && target.bytes().all(|b| b.is_ascii_hexdigit()) {
+        short(target)
+    } else {
+        target
+    }
+}
+
 impl App {
     /// The commit an action applies to: the row under the cursor in the
     /// fullscreen selector, or in the log pane. Pseudo rows and the overflow
@@ -91,12 +167,45 @@ impl App {
         }
     }
 
-    /// `R` / `:reword`: the comment composer opens with the commit's message;
+    /// `R`: the comment composer opens with the cursor commit's message;
     /// saving rewrites it (amend for HEAD, a todo-driven rebase otherwise).
     pub fn start_reword_composer(&mut self) {
         let Some((id, _)) = self.require_commit("reword") else {
             return;
         };
+        self.open_reword_composer(id, false);
+    }
+
+    /// `:reword`: the log cursor's commit, or HEAD when no log is open to
+    /// point at one.
+    pub fn reword_command(&mut self) {
+        match self.action_commit() {
+            Some((id, _)) => self.open_reword_composer(id, false),
+            None => self.start_head_reword_composer(),
+        }
+    }
+
+    /// `<leader>R`, and `:amend` away from a working-tree review: edit
+    /// HEAD's message from whatever is on screen. Only the message changes;
+    /// staged changes stay staged.
+    pub fn start_head_reword_composer(&mut self) {
+        let head = self
+            .vcs
+            .run_git(&["rev-parse", "--verify", "--quiet", "HEAD"], false)
+            .map(|out| out.trim().to_string());
+        match head {
+            Ok(id) if !id.is_empty() => self.open_reword_composer(id, true),
+            Ok(_) => self.set_error("There is no commit to amend yet"),
+            Err(e) => {
+                let err = e.to_string();
+                self.set_error(format!("Amend failed: {}", err.trim()));
+            }
+        }
+    }
+
+    /// Open the composer on `id`'s message. `amending` only changes how the
+    /// hint reads: HEAD's message asked for by name, not by log cursor.
+    fn open_reword_composer(&mut self, id: String, amending: bool) {
         let message = match self.vcs.commit_message(&id) {
             Ok(message) => message,
             Err(e) => {
@@ -111,9 +220,17 @@ impl App {
         self.commit_composer = Some(CommitComposer {
             amend: false,
             reword: Some(id.clone()),
+            tag: None,
             return_mode,
             repo: std::path::PathBuf::new(),
         });
+        if amending {
+            self.set_message(format!(
+                "Amend {}: edit the message, Enter / Ctrl-s rewrites it, Esc cancels \u{00b7} message only, staged changes stay staged",
+                short(&id)
+            ));
+            return;
+        }
         let how = if self.is_head_commit(&id) {
             "amends HEAD"
         } else {
@@ -280,34 +397,127 @@ impl App {
         self.pending_confirm = None;
     }
 
-    /// `t`: the command line opens with `tag ` for the name; the cursor
-    /// commit is remembered as the target.
-    pub fn start_tag_prompt(&mut self) {
+    /// `t` / `T`: the command line opens with `tag ` (lightweight) or
+    /// `tag -a ` (annotated) for the name; the cursor commit is remembered
+    /// as the target.
+    pub fn start_tag_prompt(&mut self, annotated: bool) {
         let Some((id, _)) = self.require_commit("tag") else {
             return;
         };
-        self.pending_branch_start = Some(id);
         self.enter_command_mode();
-        self.command_buffer = "tag ".to_string();
+        self.pending_branch_start = Some(id);
+        self.command_buffer = if annotated { "tag -a " } else { "tag " }.to_string();
     }
 
-    /// `:tag <name> [commit]`: a lightweight tag at the commit `t` was
-    /// pressed on, the given commit, or HEAD.
+    /// `:tag [-a] <name> [commit] [-m <message>]`: a tag at the commit `t` /
+    /// `T` was pressed on, the given commit, or HEAD. Plain, it is a
+    /// lightweight tag (a name for the commit and nothing more). `-a` makes
+    /// an annotated one, with a tagger, a date and a message: `-m` gives the
+    /// message inline, and without it the composer opens for one.
     pub fn create_tag(&mut self, args: &str) {
-        let mut words = args.split_whitespace();
-        let Some(name) = words.next() else {
-            self.set_error("Usage: :tag <name> [commit]");
-            return;
+        let pending = self.pending_branch_start.take();
+        let request = match parse_tag_args(args) {
+            Ok(request) => request,
+            Err(problem) => {
+                self.set_error(problem);
+                return;
+            }
         };
-        let target = words
-            .next()
-            .map(str::to_string)
-            .or_else(|| self.pending_branch_start.take())
+        let target = request
+            .target
+            .or(pending)
             .unwrap_or_else(|| "HEAD".to_string());
-        match self.vcs.create_tag(name, &target) {
+        if !request.annotated {
+            match self.vcs.create_tag(&request.name, &target) {
+                Ok(()) => {
+                    self.after_head_moved();
+                    self.set_message(format!(
+                        "Tagged {} as {} (lightweight)",
+                        target_label(&target),
+                        request.name
+                    ));
+                }
+                Err(e) => {
+                    let err = e.to_string();
+                    self.set_error(format!("Tag failed: {}", err.trim()));
+                }
+            }
+            return;
+        }
+        match request.message {
+            Some(message) => self.create_annotated_tag(&request.name, &target, &message),
+            None => self.start_tag_composer(request.name, target),
+        }
+    }
+
+    /// Open the composer for an annotated tag's message. What would make
+    /// git refuse the tag is checked first, so a typed message is not lost
+    /// to a name that is already taken.
+    fn start_tag_composer(&mut self, name: String, target: String) {
+        if let Err(problem) = self.check_new_tag(&name, &target) {
+            self.set_error(problem);
+            return;
+        }
+        let return_mode = self.history_return_mode();
+        self.enter_review_comment_mode();
+        self.set_message(format!(
+            "Annotated tag {name} at {}: type the message, Enter / Ctrl-s tags, Esc cancels",
+            target_label(&target)
+        ));
+        self.commit_composer = Some(CommitComposer {
+            amend: false,
+            reword: None,
+            tag: Some(TagDraft { name, target }),
+            return_mode,
+            repo: std::path::PathBuf::new(),
+        });
+    }
+
+    /// Why git would refuse a new tag `name` at `target`, if it would.
+    fn check_new_tag(&self, name: &str, target: &str) -> std::result::Result<(), String> {
+        let full = format!("refs/tags/{name}");
+        if self
+            .vcs
+            .run_git(&["check-ref-format", &full], false)
+            .is_err()
+        {
+            return Err(format!("{name} is not a valid tag name"));
+        }
+        let exists = self
+            .vcs
+            .run_git(&["rev-parse", "--verify", "--quiet", &full], false)
+            .is_ok_and(|out| !out.trim().is_empty());
+        if exists {
+            return Err(format!(
+                "Tag {name} already exists \u{00b7} :tag -d {name} deletes it"
+            ));
+        }
+        let commit = format!("{target}^{{commit}}");
+        let resolves = self
+            .vcs
+            .run_git(&["rev-parse", "--verify", "--quiet", &commit], false)
+            .is_ok_and(|out| !out.trim().is_empty());
+        if !resolves {
+            return Err(format!("{target} does not name a commit"));
+        }
+        Ok(())
+    }
+
+    /// The composer's save for an annotated tag, and `:tag -a NAME -m ...`.
+    pub(in crate::app) fn create_annotated_tag(&mut self, name: &str, target: &str, message: &str) {
+        if message.trim().is_empty() {
+            self.set_error(
+                "An annotated tag needs a message \u{00b7} :tag NAME makes a lightweight one without",
+            );
+            return;
+        }
+        match self.vcs.create_annotated_tag(name, target, message) {
             Ok(()) => {
                 self.after_head_moved();
-                self.set_message(format!("Tagged {} as {name}", short(&target)));
+                self.set_message(format!(
+                    "Tagged {} as {name} (annotated)",
+                    target_label(target)
+                ));
             }
             Err(e) => {
                 let err = e.to_string();

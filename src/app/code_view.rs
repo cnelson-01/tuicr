@@ -2247,6 +2247,7 @@ impl App {
         self.pending_editor_target = Some(EditorTarget {
             path: absolute,
             line,
+            column: None,
             label: path.display().to_string(),
         });
     }

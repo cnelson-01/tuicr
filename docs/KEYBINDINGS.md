@@ -205,6 +205,9 @@ considers files that pass the active filters.
 | `<leader>A` | Load the commit that last changed the cursor line as the review (also `:blame-commit`); works with the gutter off |
 | `<leader>v` | Open the file under the cursor in the [code view](#code-view): the whole file with its blame, and the project's folder tree beside it (also `:code`). The same key comes back to the review |
 | `<leader>H` | The code view with the file's history open underneath (also `:history`) |
+| `<leader>d` | Go to the definition of a symbol on the diff cursor line (C/C++; also `:def`). See [Code intelligence](#code-intelligence-cc) |
+| `<leader>u` | List the usages of a symbol on the diff cursor line (C/C++; also `:usages`, `:refs`) |
+| `<leader>i` | Show the type or signature of a symbol on the diff cursor line (C/C++; also `:info`, `:hover`) |
 | `<leader><` / `<leader>>` | Move the side-by-side divider left / right (also `<leader>,` / `<leader>.`, `:set split N`, or drag the `│`) |
 | `<leader>[` / `<leader>]` | Narrow / widen the file tree (also `:set treewidth N`, or drag its border) |
 | `<leader>0` | Reset the divider to 50/50 and the file tree to 20% |
@@ -237,7 +240,7 @@ Shown below the file tree when local comments or visible remote PR threads exist
 | `i` | Edit comment at cursor (vim: text cursor at start) |
 | `A` | Edit comment at cursor with text cursor at end (vim mode only) |
 | `e` | Open focused file in the embedded editor, or in `$EDITOR` when that is off |
-| `y` | Copy review to clipboard |
+| `y` | Copy all comments (the review) to clipboard. The hint line shows `y copy review (N)` once the review has a comment |
 | `Y` | Copy the comment at cursor to clipboard |
 
 `e` opens the file at the cursor's line, in the [embedded editor](#embedded-editor)
@@ -426,7 +429,7 @@ being typed starts with a dot.
 | `:set embedded_editor!` | Toggle between the two |
 | `:local` | Compare the commit-range review with local: the same commits plus the working tree, so edits made in the editor show; again goes back |
 | `:clearedits` | Forget the lines edited in the editor this session (drops their highlight) |
-| `:clip` (`:export`) | Copy review to clipboard |
+| `:clip` (`:export`) | Copy all comments (the review) to clipboard |
 | `:copy-url` | Copy the open PR URL to clipboard (PR mode) |
 | `:summary` | Show all pending local-draft comments; `j`/`k` select, `dd` deletes, and `Enter` jumps |
 | `:diff` | Toggle diff view (unified / side-by-side) |
@@ -471,10 +474,12 @@ being typed starts with a dot.
 | `:checkout <target>` | Check out a branch or commit. Uncommitted changes come along; if some are in the way it asks what to do with those files (see [Local changes](#local-changes-on-a-switch-reset-or-rebase)) |
 | `:checkout! <target>` | The same, stashing whatever is in the way and putting it back without asking |
 | `:abort` | Abort the in-progress merge / cherry-pick / rebase / revert |
-| `:revert`, `:reword`, `:drop`, `:fixup` | The log-cursor commit actions above, from the command line |
+| `:revert`, `:reword`, `:drop`, `:fixup` | The log-cursor commit actions above, from the command line. With no log open to point at a commit, `:reword` rewords HEAD |
 | `:reset [keep\|hard\|mixed\|soft] [commit]` | Reset the branch. Without a mode it asks, as `x` does. The commit defaults to the log cursor and can be a branch or tag name |
 | `:undo` | Right after a reset or a history rewrite (rebase, drop, fixup, reword, squash): put the branch back where it was; `:undo` again reverses that. Otherwise undo the last commit, keeping its changes staged (`reset --soft HEAD~1`) |
-| `:tag <name> [commit]` | Lightweight tag at the commit (default: the one `t` was pressed on, else HEAD) |
+| `:tag <name> [commit]` | Lightweight tag (a name for the commit and nothing more) at the commit: the one `t` was pressed on, else HEAD |
+| `:tag -a <name> [commit]` | Annotated tag (its own object, with tagger, date and message): the message box opens for the message, `Enter` or `Ctrl-s` tags, `Esc` cancels. A name already taken or a commit that does not resolve is refused before the box opens |
+| `:tag -a <name> [commit] -m <message>` | Annotated tag with the message inline: `-m` takes the rest of the line (quotes around it are dropped) and implies `-a` |
 | `:fetch` | Fetch every remote one by one (pruning, no submodules, never prompting) in the background; the status bar sums up what moved (`origin/main +3`) and names any remote that failed, such as one that wants credentials |
 | `:fetchall` | Fetch every remote of every repository on the repo switcher's list, in the background, four repositories at a time. The status bar counts (`Fetching 3/12`), then sums up; see [Fetch all](#fetch-all) |
 | `:pull` / `:pull!` | Pull the upstream: fast-forward only, or rebase onto it with `!` (uncommitted changes are autostashed around the rebase) |
@@ -491,14 +496,23 @@ being typed starts with a dot.
 | `:push --tags` / `:push-tags` | Push every tag to the default remote |
 | `:console` | Git console: every git command tuicr ran, with exit status, time, and output. `m` toggles reads, `c` clears |
 | `:commit` / `:commit <message>` | Commit the index; without a message the comment box opens as the message editor |
-| `:commit!` / `:amend` / `:commit! <message>` | Amend HEAD (the box is pre-filled with its message) |
+| `:commit!` / `:amend` / `:commit! <message>` | Amend HEAD (the box is pre-filled with its message). In a working-tree review or the changes window what is staged goes in; from any other view (a commit, a range) `:amend` rewrites HEAD's message only and staged changes stay staged |
+| `<leader>R` | Reword the last commit from any view: HEAD's message in the box, message only |
 | `:unstage` | Unstage the file under the cursor |
 | `:discard` | Discard every change to the file under the cursor (asks first) |
 | `:stash` / `:stash <message>` | Stash the working tree, untracked files included |
 | `:stash pop` | Restore the newest stash |
 | `:stashes` / `:stash list` | Open the stash picker (`Enter` pops, `a` applies, `v` shows the stash's diff as the review, `d` drops) |
 | `:find <text>` / `:grep <text>` | Search the working tree and show the hits in place of the diff |
-| `:find` | Bring the last results back (or prompt when there are none) |
+| `:find` | Bring the last results back (or prompt when there are none). After a `:def` / `:usages` list, that list is the last one |
+| `:def` / `:def <name>` | Go to the definition of a symbol on the cursor line (C/C++, through clangd). With a name, that symbol: on the line when it is there, otherwise looked up by name across the project |
+| `:usages` / `:usages <name>` (`:refs`) | List every use of a symbol on the cursor line, its declaration included |
+| `:info` / `:info <name>` (`:hover`) | Show the symbol's type or signature in the status bar |
+| `:info!` / `:info! <name>` (`:hover!`) | Show everything clangd says about the symbol (documentation, parameters, size) in a scrollable view |
+| `:lsp` (`:lsp status`) | Code intelligence status: whether clangd runs, which binary, the compile database in use and how it was found, where the state lives. Stays current while open |
+| `:lsp restart` | Stop clangd if it runs and start it again; the compile database is looked for afresh |
+| `:lsp stop` | Stop clangd. The next lookup starts it again |
+| `:lsp cmake [args]` | Configure the project with CMake into tuicr's state directory to get a compile database, then restart clangd to use it. Extra arguments go to CMake (`:lsp cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug`) |
 | `:compare <base> <other>` (`:select`) | Load `base...other` as the review (what `other` has since the merge base) and narrow the log pane to those two refs. When `other` has nothing beyond `base` the reverse is loaded and the status bar says so. `:compare <other>` compares the current branch; `:compare A..B` is used as typed; bare `:compare` opens the branch picker |
 | `:blame` / `:annotate` / `:set blame!` | Toggle the blame gutter; `:set blame` / `:set noblame` set it |
 | `:code` / `:source` | Open the file under the cursor in the [code view](#code-view); typed there, go back to the review at the same file and line |
@@ -675,6 +689,73 @@ literally, case-insensitively unless it contains an uppercase letter. Hits repla
 
 Results are capped at 2000 hits and the title says when that cap was reached.
 
+## Code intelligence (C/C++)
+
+On a C, C++ or Objective-C file, tuicr can ask [clangd](https://clangd.llvm.org) about a
+symbol on the diff cursor line. clangd is not bundled; install it yourself (Xcode's command
+line tools and LLVM both ship it). Nothing is started until the first lookup.
+
+| Key | Command | Action |
+|-----|---------|--------|
+| `<leader>d` | `:def [name]` | Go to the definition |
+| `<leader>u` | `:usages [name]` (`:refs`) | List the usages, the declaration included |
+| `<leader>i` | `:info [name]` (`:hover`) | Show the type or signature in the status bar; `:info!` opens the full text |
+
+**Which symbol.** The diff cursor is on a line, not on a column, so the symbol is chosen
+like this:
+
+1. If the last mouse click was on the cursor line, the identifier under the click.
+2. Otherwise, if the line has one identifier (keywords, numbers, strings and comments do
+   not count), that one.
+3. Otherwise a picker lists the line's identifiers: press the key next to one (`1`-`9`,
+   then letters), `Enter` for the first, `Esc` to cancel.
+
+`:def scale`, `:usages scale` and `:info scale` name the symbol outright. A name that is
+not on the cursor line is looked up by name across the project instead.
+
+**What is asked.** The position is the cursor line in the revision under review: the
+working tree for a working-tree review, the index for a staged one, the commit for a
+commit review and a pull request's head (read with `git show`, so an edited working tree
+does not shift the answer; when the local repository does not have the commit, the file
+on disk stands in). If that text does not have the symbol on that line, tuicr says so
+instead of asking about the wrong place; `:e` reloads the diff. A removed line (and the old pane of a changed row in
+side-by-side view) has no place in the reviewed revision, so its symbol is looked up by
+name and every symbol with exactly that name is listed.
+
+**Where the answer goes.**
+
+- One definition in a file the diff shows: the cursor jumps there.
+- Anything else (a definition outside the diff, several candidates, usages): a list in
+  place of the diff, headed `Definition of x` or `Usages of x (N)`. It is the
+  [find-in-files](#find-in-files) view with the same keys: `Enter` jumps to a hit in the
+  diff or opens `$EDITOR` at it, `e` always opens the editor, `Esc` goes back, and
+  `:find` brings the list back. Helix (`hx`, `helix`) is opened at the symbol's line and
+  column (`hx path:line:col`); other editors at the line.
+- Symbol info: one line in the status bar, the full text with `:info!`.
+
+While a request is running the status bar shows a spinner with what was asked. A newer
+lookup replaces an older one that has not been answered. While clangd is still building
+its index, the result says so (`index building 3/6, results may be incomplete`).
+
+**Compile database.** clangd needs a `compile_commands.json` to see beyond the open
+file. tuicr looks for one at the repository root and up to two directories below it
+(`build/`, `out/Debug/`, ...), takes the newest that is valid for this checkout, and
+tells you what it found under `:lsp`. Without one, lookups still work inside a single
+file. `:lsp cmake` makes one by configuring the project with CMake **outside the
+repository**. Configuring runs the project's CMake code, which is why tuicr never does
+it on its own. The `[lsp]` config section (see [CONFIG.md](CONFIG.md#code-intelligence))
+names a database explicitly, changes the clangd binary or its arguments, or switches the
+feature off.
+
+**Nothing is written to the repository.** clangd's index, its log, the CMake build
+directory and the link to the compile database all live in a per-repository directory
+under the user cache directory (`~/Library/Caches/tuicr/lsp/` on macOS,
+`~/.cache/tuicr/lsp/` on Linux; `TUICR_LSP_STATE_DIR` overrides it). `:lsp` shows the
+exact path. clangd is stopped when tuicr quits, and when a checkout, reset or rebase
+moves HEAD (the next lookup starts it again).
+
+Not available in pull request reviews that have no local checkout of the repository.
+
 ## Local changes
 
 In a working-tree review (the `Staged changes` / `Unstaged changes` rows, `-w`, or both), the
@@ -687,7 +768,7 @@ file tree and the diff act like a commit tool window:
 | `U` | Unstage the hunk under the cursor (from the staged view, where its line numbers are meaningful) |
 | `X` | Discard the hunk under the cursor, after a `y`/`n` prompt |
 | `:discard` | Discard every change to the file under the cursor, after a prompt (a new file is deleted) |
-| `:commit`, `:commit!` | Commit / amend: the comment box becomes the message editor (`Enter` or `Ctrl-s` commits, `Esc` cancels) |
+| `:commit`, `:commit!` | Commit / amend: the comment box becomes the message editor (`Enter` or `Ctrl-s` commits, `Esc` cancels). `:amend` and `<leader>R` also work while reviewing commits, where they reword HEAD's message only |
 | `:stash`, `:stash pop`, `:stashes` | Stash, restore the newest stash, or open the stash picker (`Enter` pop, `a` apply, `d` drop) |
 
 Hunk operations hand git the hunk's `@@` coordinates and the diff it came from, so they apply
@@ -760,7 +841,8 @@ with `<leader>+` / `<leader>-`, `:set logheight N`, or `log_height = N`.
 | `D` | Drop the cursor commit, after a prompt |
 | `f` | Fix up: squash the cursor commit into its parent, keeping the parent's message |
 | `x` | Reset the branch to the cursor commit. A prompt says how many commits leave the branch and how many files have uncommitted changes, then takes one key: `k` keep (`Enter`), `h` hard, `m` mixed, `s` soft (see [Local changes](#local-changes-on-a-switch-reset-or-rebase)) |
-| `t` | Tag the cursor commit: opens `:tag ` for the name |
+| `t` | Lightweight tag on the cursor commit: opens `:tag ` for the name |
+| `T` | Annotated tag on the cursor commit: opens `:tag -a ` for the name, then the message box for the message |
 | `y` | Copy the cursor commit's full hash |
 | `F` | Fetch every remote (as `:fetch`), then refresh the log so the new remote-tracking commits show |
 | `S` | Show one branch: opens the branch picker, and `Enter` narrows the log to the highlighted branch (a `ref:` filter; `Tab` first picks a second branch to show both). `Esc` in the log clears it |
@@ -1001,7 +1083,7 @@ first, with children always above their parents so the graph stays coherent.
 | `a` | Abort the in-progress merge / cherry-pick / rebase / revert |
 | `B` | Open the branch picker |
 | `<leader>r` / `<leader>b` / `<leader>p` | Open the [repo switcher](#repo-switcher) / branch picker / command palette over the selector. These are the only leader chords the selector takes: its single keys mean other things here, so any other key after the leader is ignored |
-| `v` / `R` / `D` / `f` / `x` / `t` / `y` | Revert / reword / drop / fixup / reset to / tag / copy hash of the cursor commit (as in the log pane) |
+| `v` / `R` / `D` / `f` / `x` / `t` / `T` / `y` | Revert / reword / drop / fixup / reset to / tag / annotated tag / copy hash of the cursor commit (as in the log pane) |
 | `F` | Local tab: fetch every remote (as `:fetch`) and refresh the list |
 | `S` | Local tab: show one branch, picked from the branch list (as in the log pane) |
 | `/` | Local tab: filter the log by message / `author:` / `path:` (see the log pane section); Pull Requests tab: filter the loaded PR rows |
@@ -1102,7 +1184,7 @@ and the wheel are the editor's.
 | Wheel up / down | Scroll the panel under the cursor (file list, comment navigator, diff, commit list, or help popup) without moving the cursor line |
 | Click on a file | Jump to that file (lazygit-style) |
 | Click on a directory | Expand or collapse it |
-| Click on a diff line | Position the cursor on that line |
+| Click on a diff line | Position the cursor on that line. On a C/C++ file the click also says which symbol `<leader>d` / `<leader>u` / `<leader>i` mean: the identifier under it (see [Code intelligence](#code-intelligence-cc)) |
 | Click on a commit | Toggle selection (or expand the row to load more) |
 | Drag in diff | Highlight a range; press `y` to copy the selected source lines |
 

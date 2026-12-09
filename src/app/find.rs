@@ -2,6 +2,9 @@
 //! `git grep` when ripgrep is not installed) and shows the hits in place of
 //! the diff. Enter jumps to the hit when its file is in the loaded diff and
 //! opens `$EDITOR` at the line otherwise; `e` always opens the editor.
+//!
+//! The same view lists code-intelligence results (`src/app/lsp.rs`):
+//! [`ResultList`] gives it a title in place of the search header.
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +37,28 @@ pub struct FindState {
     /// `rg` or `git grep`, for the title.
     pub tool: &'static str,
     pub truncated: bool,
+    /// Set when the hits are not a search: the header reads this instead
+    /// (`Usages of x (12)`).
+    pub title: Option<String>,
+    /// A remark after the title (`index building 3/6, results may be
+    /// incomplete`).
+    pub note: Option<String>,
+    /// The directory relative hit paths are under, when it is not the
+    /// repository root (a pull request's local checkout, a submodule).
+    pub root: Option<PathBuf>,
+}
+
+/// Hits that are not a text search, listed in the find results view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultList {
+    /// The view's header (`Definition of x`).
+    pub title: String,
+    pub note: Option<String>,
+    /// See [`FindState::root`].
+    pub root: Option<PathBuf>,
+    /// Paths are relative to `root` when inside it and absolute otherwise.
+    /// Columns count bytes from one, as a search's do.
+    pub hits: Vec<FindHit>,
 }
 
 /// `path:line:column:text` as `rg --column` and `git grep --column` print
@@ -143,11 +168,37 @@ impl App {
             viewport_height: self.find.viewport_height,
             tool,
             truncated,
+            title: None,
+            note: None,
+            root: None,
         };
         if self.find.hits.is_empty() {
             self.set_message(format!("No matches for \"{query}\""));
             return;
         }
+        self.input_mode = InputMode::FindResults;
+    }
+
+    /// Show a titled list of locations in the results view. The caller
+    /// says what to do with an empty one; nothing is shown for it here.
+    pub fn open_result_list(&mut self, mut list: ResultList) {
+        if list.hits.is_empty() {
+            return;
+        }
+        let truncated = list.hits.len() > FIND_MAX_HITS;
+        list.hits.truncate(FIND_MAX_HITS);
+        self.find = FindState {
+            query: String::new(),
+            hits: list.hits,
+            selected: 0,
+            scroll_offset: 0,
+            viewport_height: self.find.viewport_height,
+            tool: "",
+            truncated,
+            title: Some(list.title),
+            note: list.note,
+            root: list.root,
+        };
         self.input_mode = InputMode::FindResults;
     }
 
@@ -218,13 +269,31 @@ impl App {
                 self.set_message(format!("{}:{}", hit.path.display(), hit.line));
             }
             _ => {
+                let root = self.find.root.as_ref().unwrap_or(&self.vcs_info.root_path);
+                // A titled list knows the symbol's column; a text search
+                // goes to the line, as it always has.
+                let column = self.find.title.is_some().then(|| hit_char_column(&hit));
                 self.pending_editor_target = Some(EditorTarget {
-                    path: self.vcs_info.root_path.join(&hit.path),
+                    path: root.join(&hit.path),
                     line: Some(hit.line),
+                    column,
                     label: hit.path.display().to_string(),
                 });
             }
         }
+    }
+}
+
+/// A hit's column counted in characters, which is what an editor wants;
+/// the hit carries bytes. Falls back to the byte count when the line text
+/// does not reach that far (it is clipped, or could not be read).
+fn hit_char_column(hit: &FindHit) -> u32 {
+    let bytes = usize::try_from(hit.column.saturating_sub(1)).unwrap_or(usize::MAX);
+    match hit.text.get(..bytes) {
+        Some(before) => u32::try_from(before.chars().count())
+            .unwrap_or(u32::MAX)
+            .saturating_add(1),
+        None => hit.column.max(1),
     }
 }
 
@@ -246,5 +315,25 @@ mod tests {
 
         assert!(parse_grep_line("no numbers here").is_none());
         assert!(parse_grep_line("").is_none());
+    }
+
+    #[test]
+    fn a_hit_column_is_converted_from_bytes_to_characters() {
+        let hit = |column: u32, text: &str| FindHit {
+            path: PathBuf::from("a.cpp"),
+            line: 1,
+            column,
+            text: text.to_string(),
+        };
+        assert_eq!(hit_char_column(&hit(5, "int x = 1;")), 5);
+        // "\u{e9}" is two bytes: byte column 12 is the 10th character.
+        assert_eq!(
+            hit_char_column(&hit(12, "auto \u{e9}t\u{e9} = area();")),
+            10
+        );
+        // Past the text there is, or inside a character: the bytes stand.
+        assert_eq!(hit_char_column(&hit(40, "short")), 40);
+        assert_eq!(hit_char_column(&hit(7, "auto \u{e9}t")), 7);
+        assert_eq!(hit_char_column(&hit(0, "")), 1);
     }
 }

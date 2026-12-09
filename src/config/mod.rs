@@ -155,6 +155,51 @@ impl ExportConfig {
     }
 }
 
+/// `[lsp]` section settings: C/C++ code intelligence through clangd.
+///
+/// Nothing here starts anything. The server is launched the first time a
+/// code-intelligence command is used, and never when `enabled` is false.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LspConfig {
+    /// Whether code intelligence is available at all. Defaults to `true`.
+    pub enabled: bool,
+    /// The clangd program: a name looked up on `PATH`, or a path.
+    /// Defaults to `clangd`.
+    pub clangd: String,
+    /// Extra clangd arguments, appended after tuicr's own.
+    pub args: Vec<String>,
+    /// A compile database to use instead of searching for one: a
+    /// `compile_commands.json` or the directory holding it, relative to
+    /// the repository root unless absolute.
+    pub compile_commands: Option<String>,
+    /// Background index jobs (`-j`). Unset, a quarter of the cores,
+    /// between 2 and 4.
+    pub jobs: Option<usize>,
+    /// Whether clangd indexes the project in the background. Defaults to
+    /// `true`; off, cross-file answers cover open files only.
+    pub background_index: bool,
+    /// Whether clangd reads its own configuration files: `.clangd` files
+    /// in the repository and the user's `config.yaml` (clangd has one
+    /// switch for both). Defaults to `false`: a `.clangd` in a branch
+    /// under review can add compiler flags that make clangd write files.
+    pub project_config: bool,
+}
+
+impl Default for LspConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            clangd: "clangd".to_string(),
+            args: Vec::new(),
+            compile_commands: None,
+            jobs: None,
+            background_index: true,
+            project_config: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AppConfig {
@@ -265,6 +310,9 @@ pub struct AppConfig {
     /// `[export]` section settings. `None` means "no override"; downstream
     /// code should treat it as `ExportConfig::default()`.
     pub export: Option<ExportConfig>,
+    /// `[lsp]` section settings. `None` means "no override"; use
+    /// [`AppConfig::resolved_lsp`] for the effective values.
+    pub lsp: Option<LspConfig>,
 }
 
 impl AppConfig {
@@ -280,6 +328,11 @@ impl AppConfig {
             export.legend = self.export_legend;
         }
         export
+    }
+
+    /// Effective `[lsp]` settings: the section's values over the defaults.
+    pub fn resolved_lsp(&self) -> LspConfig {
+        self.lsp.clone().unwrap_or_default()
     }
 }
 
@@ -332,6 +385,7 @@ const KNOWN_KEYS: &[&str] = &[
     "username",
     "forge",
     "export",
+    "lsp",
 ];
 
 const FORGE_KNOWN_KEYS: &[&str] = &["comment_type_prefix"];
@@ -344,6 +398,16 @@ const EXPORT_KNOWN_KEYS: &[&str] = &[
     "remote_comments_header",
     "legend",
     "session_header",
+];
+
+const LSP_KNOWN_KEYS: &[&str] = &[
+    "enabled",
+    "clangd",
+    "args",
+    "compile_commands",
+    "jobs",
+    "background_index",
+    "project_config",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -708,6 +772,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         export: table
             .get("export")
             .and_then(|v| parse_export(v, &mut warnings)),
+        lsp: table.get("lsp").and_then(|v| parse_lsp(v, &mut warnings)),
     };
 
     for key in table.keys() {
@@ -788,6 +853,92 @@ fn parse_export(value: &Value, warnings: &mut Vec<String>) -> Option<ExportConfi
     } else {
         Some(cfg)
     }
+}
+
+/// Parse the `[lsp]` section. Returns `Some` only when at least one
+/// recognized key holds a usable value, so an absent or empty section
+/// leaves every default in force. A key of the wrong type is ignored with
+/// a warning and the rest of the section still applies.
+fn parse_lsp(value: &Value, warnings: &mut Vec<String>) -> Option<LspConfig> {
+    let Some(table) = value.as_table() else {
+        warnings.push("Warning: Config key 'lsp' must be a table; ignoring value".to_string());
+        return None;
+    };
+
+    for key in table.keys() {
+        if !LSP_KNOWN_KEYS.contains(&key.as_str()) {
+            warnings.push(format!("Warning: Unknown config key 'lsp.{key}', ignoring"));
+        }
+    }
+
+    let mut cfg = LspConfig::default();
+    let mut any_override = false;
+
+    if let Some(v) = read_section_bool(table, "lsp", "enabled", warnings) {
+        cfg.enabled = v;
+        any_override = true;
+    }
+    if let Some(v) = read_section_string(table, "lsp", "clangd", warnings) {
+        if v.trim().is_empty() {
+            warnings.push(
+                "Warning: Config key 'lsp.clangd' must not be empty; ignoring value".to_string(),
+            );
+        } else {
+            cfg.clangd = v;
+            any_override = true;
+        }
+    }
+    if let Some(v) = table.get("args") {
+        let strings: Option<Vec<String>> = v.as_array().and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect()
+        });
+        match strings {
+            Some(args) => {
+                cfg.args = args;
+                any_override = true;
+            }
+            None => warnings.push(
+                "Warning: Config key 'lsp.args' must be an array of strings; ignoring value"
+                    .to_string(),
+            ),
+        }
+    }
+    if let Some(v) = read_section_string(table, "lsp", "compile_commands", warnings) {
+        if v.trim().is_empty() {
+            warnings.push(
+                "Warning: Config key 'lsp.compile_commands' must not be empty; ignoring value"
+                    .to_string(),
+            );
+        } else {
+            cfg.compile_commands = Some(v);
+            any_override = true;
+        }
+    }
+    if let Some(v) = table.get("jobs") {
+        match v.as_integer().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) if n >= 1 => {
+                cfg.jobs = Some(n);
+                any_override = true;
+            }
+            _ => warnings.push(
+                "Warning: Config key 'lsp.jobs' must be a positive integer; ignoring value"
+                    .to_string(),
+            ),
+        }
+    }
+    if let Some(v) = read_section_bool(table, "lsp", "background_index", warnings) {
+        cfg.background_index = v;
+        any_override = true;
+    }
+    if let Some(v) = read_section_bool(table, "lsp", "project_config", warnings) {
+        cfg.project_config = v;
+        any_override = true;
+    }
+
+    if any_override { Some(cfg) } else { None }
 }
 
 /// Like `read_bool`, but emits a `<section>.<key>` qualified warning so the
@@ -2351,6 +2502,184 @@ comment_type_prefix = "yes"
         assert_eq!(comment_types[0].id, "note");
         assert_eq!(comment_types[0].color, None);
         assert_eq!(outcome.warnings.len(), 1);
+    }
+
+    // lsp
+
+    fn lsp_of(outcome: &ConfigLoadOutcome) -> Option<LspConfig> {
+        outcome.config.as_ref().and_then(|cfg| cfg.lsp.clone())
+    }
+
+    #[test]
+    fn lsp_defaults_are_enabled_clangd_with_background_index() {
+        let cfg = LspConfig::default();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.clangd, "clangd");
+        assert!(cfg.args.is_empty());
+        assert_eq!(cfg.compile_commands, None);
+        assert_eq!(cfg.jobs, None);
+        assert!(cfg.background_index);
+        // Off unless asked for: a repository under review is not trusted
+        // to configure the server that reads it.
+        assert!(!cfg.project_config);
+    }
+
+    #[test]
+    fn should_default_lsp_to_none_when_section_missing_or_empty() {
+        let missing = parse_config("");
+        assert_eq!(lsp_of(&missing), None);
+        assert!(missing.warnings.is_empty());
+
+        let empty = parse_config("[lsp]\n");
+        assert_eq!(lsp_of(&empty), None);
+        assert!(empty.warnings.is_empty());
+        assert_eq!(
+            empty.config.expect("config").resolved_lsp(),
+            LspConfig::default()
+        );
+    }
+
+    #[test]
+    fn should_parse_lsp_section_overriding_defaults() {
+        let outcome = parse_config(
+            r#"[lsp]
+enabled = false
+clangd = "/opt/homebrew/opt/llvm/bin/clangd"
+args = ["--query-driver=/usr/bin/arm-none-eabi-*", "--log=verbose"]
+compile_commands = "build-arm"
+jobs = 3
+background_index = false
+project_config = true
+"#,
+        );
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let lsp = lsp_of(&outcome).expect("lsp section should parse");
+        assert_eq!(
+            lsp,
+            LspConfig {
+                enabled: false,
+                clangd: "/opt/homebrew/opt/llvm/bin/clangd".to_string(),
+                args: vec![
+                    "--query-driver=/usr/bin/arm-none-eabi-*".to_string(),
+                    "--log=verbose".to_string(),
+                ],
+                compile_commands: Some("build-arm".to_string()),
+                jobs: Some(3),
+                background_index: false,
+                project_config: true,
+            }
+        );
+        assert_eq!(outcome.config.expect("config").resolved_lsp(), lsp);
+    }
+
+    #[test]
+    fn should_keep_lsp_defaults_for_keys_the_section_does_not_name() {
+        let outcome = parse_config("[lsp]\njobs = 2\n");
+        let lsp = lsp_of(&outcome).expect("lsp section should parse");
+        assert_eq!(
+            lsp,
+            LspConfig {
+                jobs: Some(2),
+                ..LspConfig::default()
+            }
+        );
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_warn_on_unknown_lsp_keys() {
+        let outcome = parse_config(
+            r#"[lsp]
+enabled = false
+server = "ccls"
+"#,
+        );
+        let lsp = lsp_of(&outcome).expect("lsp section should parse");
+        assert!(!lsp.enabled);
+        assert_eq!(
+            outcome.warnings,
+            vec!["Warning: Unknown config key 'lsp.server', ignoring".to_string()]
+        );
+    }
+
+    #[test]
+    fn should_warn_and_ignore_lsp_values_with_wrong_types() {
+        let outcome = parse_config(
+            r#"[lsp]
+enabled = "yes"
+clangd = 7
+args = "--log=verbose"
+compile_commands = ["build"]
+jobs = "four"
+background_index = 0
+project_config = "trusted"
+"#,
+        );
+        // Nothing usable was set, so the section overrides nothing.
+        assert_eq!(lsp_of(&outcome), None);
+        assert_eq!(outcome.warnings.len(), 7, "{:?}", outcome.warnings);
+        for key in [
+            "lsp.enabled",
+            "lsp.clangd",
+            "lsp.args",
+            "lsp.compile_commands",
+            "lsp.jobs",
+            "lsp.background_index",
+            "lsp.project_config",
+        ] {
+            assert!(
+                outcome.warnings.iter().any(|w| w.contains(key)),
+                "missing warning for {key}: {:?}",
+                outcome.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_good_lsp_keys_beside_bad_ones() {
+        let outcome = parse_config(
+            r#"[lsp]
+clangd = "clangd-19"
+jobs = 0
+args = ["--log=verbose", 3]
+"#,
+        );
+        let lsp = lsp_of(&outcome).expect("lsp section should parse");
+        assert_eq!(lsp.clangd, "clangd-19");
+        assert_eq!(lsp.jobs, None);
+        assert!(lsp.args.is_empty());
+        assert_eq!(
+            outcome.warnings,
+            vec![
+                "Warning: Config key 'lsp.args' must be an array of strings; ignoring value"
+                    .to_string(),
+                "Warning: Config key 'lsp.jobs' must be a positive integer; ignoring value"
+                    .to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_reject_negative_jobs_and_blank_strings_in_lsp() {
+        let outcome = parse_config(
+            r#"[lsp]
+jobs = -2
+clangd = "  "
+compile_commands = ""
+"#,
+        );
+        assert_eq!(lsp_of(&outcome), None);
+        assert_eq!(outcome.warnings.len(), 3, "{:?}", outcome.warnings);
+    }
+
+    #[test]
+    fn should_warn_when_lsp_is_not_a_table() {
+        let outcome = parse_config("lsp = true\n");
+        assert_eq!(lsp_of(&outcome), None);
+        assert_eq!(
+            outcome.warnings,
+            vec!["Warning: Config key 'lsp' must be a table; ignoring value".to_string()]
+        );
     }
 
     // export

@@ -564,6 +564,7 @@ fn main() -> anyhow::Result<()> {
         needs_redraw |= app.poll_remote_op();
         needs_redraw |= app.poll_fetch_all();
         needs_redraw |= app.poll_status_probe();
+        needs_redraw |= app.poll_lsp();
         needs_redraw |= pr_pending;
 
         // The screen is this thread's again. Anything the indicator
@@ -994,6 +995,13 @@ fn main() -> anyhow::Result<()> {
                                 app.show_blame_commit();
                                 continue;
                             }
+                            // `<leader>R` rewords HEAD (amend, message
+                            // only) from whatever is on screen. (`r` is
+                            // the repo switcher.)
+                            crossterm::event::KeyCode::Char('R') => {
+                                app.start_head_reword_composer();
+                                continue;
+                            }
                             // Layout: move the side-by-side divider, resize
                             // the file tree, reset both, hide every panel.
                             crossterm::event::KeyCode::Char('<' | ',') => {
@@ -1031,6 +1039,21 @@ fn main() -> anyhow::Result<()> {
                             }
                             crossterm::event::KeyCode::Char('n') => {
                                 app.relative_line_numbers = !app.relative_line_numbers;
+                                continue;
+                            }
+                            // Code intelligence (C/C++, through clangd) for
+                            // a symbol on the diff cursor line: definition,
+                            // usages, info.
+                            crossterm::event::KeyCode::Char('d') => {
+                                app.lsp_definition(None);
+                                continue;
+                            }
+                            crossterm::event::KeyCode::Char('u') => {
+                                app.lsp_usages(None);
+                                continue;
+                            }
+                            crossterm::event::KeyCode::Char('i') => {
+                                app.lsp_info(None, false);
                                 continue;
                             }
                             _ => {}
@@ -1324,6 +1347,12 @@ fn main() -> anyhow::Result<()> {
     }
     // Reported once the screen is back, and even if giving it back failed.
     let restored = terminal.restore();
+    // With the terminal given back, see a language server (or a CMake
+    // run) out: `shutdown`, `exit`, a short deadline, a kill. The same
+    // happens when `app` is dropped, so an early return or a panic
+    // leaves nothing running either; and clangd exits by itself when its
+    // stdin closes, which covers a tuicr that is killed outright.
+    app.shutdown_lsp();
     for err in editor_errors {
         eprintln!("Warning: embedded editor: {err:#}");
     }

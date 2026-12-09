@@ -420,6 +420,9 @@ impl App {
             }
             Err(e) => self.set_warning(format!("Reopening the repository failed: {e}")),
         }
+        // What a language server knows is about the revision that was
+        // checked out; it is stopped, and the next lookup starts afresh.
+        self.lsp_head_moved();
         if self.input_mode == InputMode::CommitSelect
             || (self.input_mode == InputMode::Command
                 && self.command_return_mode == InputMode::CommitSelect)

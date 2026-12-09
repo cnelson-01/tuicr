@@ -43,6 +43,7 @@ fn target(path: &str, line: Option<u32>) -> EditorTarget {
     EditorTarget {
         path: PathBuf::from(path),
         line,
+        column: None,
         label: path.to_string(),
     }
 }
@@ -980,6 +981,7 @@ fn should_keep_a_baseline_of_a_file_from_the_moment_the_pane_opens_it() {
         &EditorTarget {
             path: path.clone(),
             line: None,
+            column: None,
             label: "a.rs".to_string(),
         },
         SCREEN,
@@ -1234,6 +1236,7 @@ fn should_keep_a_read_only_pr_copy_in_editor() {
             .join("src")
             .join("main.rs"),
         line: Some(12),
+        column: None,
         label: "src/main.rs @ 1a2b3c4 (read-only PR copy)".to_string(),
     };
 
@@ -1464,6 +1467,7 @@ impl Review {
         EditorTarget {
             path: self.path(name),
             line: None,
+            column: None,
             label: name.to_string(),
         }
     }

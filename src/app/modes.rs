@@ -25,7 +25,9 @@ impl App {
         message_type: MessageType,
         ttl: Option<Duration>,
     ) {
-        if self.input_mode == InputMode::MessageDetails {
+        // The details view follows the current error, unless it is showing
+        // something of its own (`App::details`), which a message leaves be.
+        if self.input_mode == InputMode::MessageDetails && self.details.is_none() {
             if message_type == MessageType::Error {
                 self.help_state.scroll_offset = 0;
             } else {
@@ -77,6 +79,10 @@ impl App {
         self.input_mode = self.command_return_mode;
         self.command_buffer.clear();
         self.command_completion = None;
+        // The commit `n` / `t` / `T` was pressed on belongs to the command
+        // line that key opened. Cancelled, it must not become the target of
+        // a `:tag` or `:branch` typed later from somewhere else.
+        self.pending_branch_start = None;
     }
 
     pub fn enter_search_mode(&mut self) {
@@ -100,6 +106,7 @@ impl App {
             .as_ref()
             .is_some_and(|message| message.message_type == MessageType::Error)
         {
+            self.details = None;
             self.overlay_return_mode = self.input_mode;
             self.input_mode = InputMode::MessageDetails;
             self.help_state.scroll_offset = 0;
@@ -112,6 +119,7 @@ impl App {
         match self.input_mode {
             InputMode::Help | InputMode::MessageDetails => {
                 self.input_mode = self.overlay_return_mode;
+                self.details = None;
             }
             _ => {
                 self.overlay_return_mode = self.input_mode;

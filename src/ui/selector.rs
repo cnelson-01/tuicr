@@ -607,7 +607,7 @@ fn render_target_selector_footer(frame: &mut Frame, app: &App, area: Rect) {
                         hint("s squash"),
                         hint("v revert"),
                         hint("x reset"),
-                        hint("t tag"),
+                        hint("t/T tag"),
                         hint("B branches"),
                         hint(format!("{leader}r repos")),
                         pinned("^p actions"),

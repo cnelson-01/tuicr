@@ -224,6 +224,7 @@ fn path_target(path: PathBuf) -> EditorTarget {
     EditorTarget {
         path,
         line: None,
+        column: None,
         label: String::new(),
     }
 }
@@ -680,6 +681,7 @@ impl App {
         EditorTarget {
             path,
             line: None,
+            column: None,
             label,
         }
     }

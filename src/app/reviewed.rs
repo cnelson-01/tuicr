@@ -182,6 +182,7 @@ impl App {
             label: entry.worktree().display().to_string(),
             path,
             line: None,
+            column: None,
         });
     }
 
@@ -251,6 +252,7 @@ impl App {
             label: reviewed_file.display_path.display().to_string(),
             path,
             line,
+            column: None,
         });
     }
 
@@ -300,6 +302,7 @@ impl App {
                 Some(path) => Ok(EditorTarget {
                     path,
                     line,
+                    column: None,
                     label: display_path,
                 }),
                 None => Err(format!(
@@ -328,6 +331,7 @@ impl App {
             return Ok(EditorTarget {
                 path,
                 line,
+                column: None,
                 label: display_path,
             });
         }
@@ -343,6 +347,7 @@ impl App {
         Ok(EditorTarget {
             path,
             line,
+            column: None,
             label: format!("{display_path} @ {short} (read-only PR copy)"),
         })
     }
