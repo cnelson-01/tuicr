@@ -219,7 +219,7 @@ fn render_local_target_tab(frame: &mut Frame, app: &mut App, area: Rect) {
         app.commit_filter_shown.is_none() && app.has_more_commit,
     );
     let graph = compute_commit_graph(&app.commit_list, main_track);
-    let gutter_lanes = graph.gutter_lanes();
+    let gutter_lanes = graph.gutter_lanes(area.width as usize);
     let layout = CommitRowLayout::fit_rows(&app.commit_list, area.width as usize, gutter_lanes * 2);
 
     let mut items: Vec<Line> = app

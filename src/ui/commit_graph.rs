@@ -22,11 +22,14 @@ use ratatui::text::Span;
 
 use crate::app::{STAGED_SELECTION_ID, UNSTAGED_SELECTION_ID};
 use crate::theme::Theme;
+use crate::ui::commit_row::CommitRowLayout;
 use crate::ui::styles;
 use crate::vcs::{CommitInfo, MainTrack};
 
-/// Cap on rendered lanes; topology beyond this is clipped, not wrapped.
-pub const MAX_GRAPH_LANES: usize = 8;
+/// Lanes the gutter always has room for. A wider row gives it more (see
+/// [`CommitGraph::gutter_lanes`]); lanes past the last one drawn are
+/// clipped, not wrapped.
+pub const MIN_GUTTER_LANES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphGlyph {
@@ -97,9 +100,13 @@ pub struct CommitGraph {
 }
 
 impl CommitGraph {
-    /// Rendered gutter width in lanes (0 = no gutter).
-    pub fn gutter_lanes(&self) -> usize {
-        self.lane_count.min(MAX_GRAPH_LANES)
+    /// Rendered gutter width in lanes for rows `row_width` columns wide
+    /// (0 = no gutter): every lane the layout uses, as far as the row can
+    /// spare beside the summary and the author, and at least
+    /// [`MIN_GUTTER_LANES`] of them however narrow the row.
+    pub fn gutter_lanes(&self, row_width: usize) -> usize {
+        let room = CommitRowLayout::graph_room(row_width) / 2;
+        self.lane_count.min(room.max(MIN_GUTTER_LANES))
     }
 }
 
@@ -210,7 +217,11 @@ fn main_track_ids<'a>(commits: &'a [CommitInfo], tip: &str) -> HashSet<&'a str> 
 ///
 /// That needs the local commits listed above the remote tip. In an order
 /// that has the remote tip first, the lane is taken when they arrive and
-/// they get an ordinary track.
+/// they get an ordinary track. In an order that lists a commit of the line
+/// between two stacked ones (the remote committed in between, which date
+/// order shows as it is), the stacked commit above it hands its edge to a
+/// side lane the same way, and the stacked commits below run there: the
+/// line takes the lane at its own row and must not cut an edge still on it.
 pub fn compute_commit_graph(commits: &[CommitInfo], main: Option<&MainTrack>) -> CommitGraph {
     if commits.iter().all(|c| c.parent_ids.is_empty()) {
         return CommitGraph {
@@ -223,6 +234,34 @@ pub fn compute_commit_graph(commits: &[CommitInfo], main: Option<&MainTrack>) ->
     let stacked: HashSet<&str> = main
         .map(|track| track.stacked.iter().map(String::as_str).collect())
         .unwrap_or_default();
+    // Rows of the line's commits, ascending, and where each commit is
+    // listed: what tells whether the line cuts into the stack.
+    let line_rows: Vec<usize> = match &main_ids {
+        Some(ids) if !stacked.is_empty() => commits
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| ids.contains(c.id.as_str()))
+            .map(|(row, _)| row)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let row_of: HashMap<&str, usize> = if line_rows.is_empty() {
+        HashMap::new()
+    } else {
+        commits
+            .iter()
+            .enumerate()
+            .map(|(row, c)| (c.id.as_str(), row))
+            .collect()
+    };
+    // Whether a commit of the line is listed after `row` and before
+    // `parent` (or anywhere after `row`, for a parent not loaded yet).
+    let line_listed_between = |row: usize, parent: &str| {
+        let parent_row = row_of.get(parent).copied().unwrap_or(usize::MAX);
+        line_rows[line_rows.partition_point(|&at| at <= row)..]
+            .first()
+            .is_some_and(|&at| at < parent_row)
+    };
     // Lanes left of this index are never handed out or trimmed.
     let reserved = usize::from(main_ids.is_some());
     let mut lanes: Vec<Option<Lane>> = vec![None; reserved];
@@ -230,7 +269,7 @@ pub fn compute_commit_graph(commits: &[CommitInfo], main: Option<&MainTrack>) ->
     let mut rows = Vec::with_capacity(commits.len());
     let mut lane_count = 0usize;
 
-    for commit in commits {
+    for (row, commit) in commits.iter().enumerate() {
         if is_pseudo_commit(commit) {
             rows.push(GraphRow::default());
             continue;
@@ -281,10 +320,18 @@ pub fn compute_commit_graph(commits: &[CommitInfo], main: Option<&MainTrack>) ->
             .collect();
         let mut parents = commit.parent_ids.iter();
         let first_parent = parents.next();
-        // The bottom of the stack: its parent is not the next commit the
-        // main lane carries, so the edge leaves for a lane of its own.
+        // The stack's edge stays on the main lane only when its parent is
+        // the next commit the lane carries: stacked too, and listed before
+        // any commit of the line, which would otherwise take the lane over
+        // and cut the edge. Date order interleaves the two when the remote
+        // has commits dated between the local ones. Anywhere else (the
+        // bottom of the stack, or a cut) the edge leaves for a lane of its
+        // own, and the commits below the cut follow it there.
         let detour = first_parent
-            .filter(|p| on_main_stack && !stacked.contains(p.as_str()))
+            .filter(|p| {
+                on_main_stack
+                    && (!stacked.contains(p.as_str()) || line_listed_between(row, p.as_str()))
+            })
             .cloned();
         lanes[node_lane] = first_parent.filter(|_| detour.is_none()).map(|p| Lane {
             awaiting: p.clone(),
@@ -381,9 +428,26 @@ pub fn compute_commit_graph(commits: &[CommitInfo], main: Option<&MainTrack>) ->
 
 /// Render one graph row as spans, two characters per lane, padded (or
 /// clipped) to `gutter_lanes` so every selector row shares the same width.
+/// A row whose node lies past the last lane shows `›` there instead, in the
+/// node's colour, so no commit is drawn without a mark.
 pub fn graph_row_spans(row: &GraphRow, gutter_lanes: usize, theme: &Theme) -> Vec<Span<'static>> {
+    let clipped_node = row
+        .cells
+        .iter()
+        .skip(gutter_lanes)
+        .find(|cell| cell.glyph == GraphGlyph::Node)
+        .map(|cell| cell.color);
     let mut spans = Vec::with_capacity(gutter_lanes);
     for i in 0..gutter_lanes {
+        if i + 1 == gutter_lanes
+            && let Some(color) = clipped_node
+        {
+            spans.push(Span::styled(
+                "\u{203a} ",
+                styles::graph_track_style(theme, color),
+            ));
+            continue;
+        }
         match row.cells.get(i) {
             Some(cell) => {
                 let filler = if cell.fill { '\u{2500}' } else { ' ' };
@@ -422,6 +486,302 @@ mod tests {
         row.cells.iter().map(|c| c.glyph).collect()
     }
 
+    /// Follow every edge the graph draws and check it lands where the
+    /// history says: each commit's edges end at its parents' rows, one each,
+    /// or run off the bottom for a parent the list does not hold. Returns
+    /// the first mismatch.
+    fn drawn_edges_mismatch(
+        commits: &[CommitInfo],
+        graph: &CommitGraph,
+        main: Option<&MainTrack>,
+    ) -> Option<String> {
+        use GraphGlyph::*;
+        let glyph = |row: usize, lane: usize| {
+            graph.rows[row]
+                .cells
+                .get(lane)
+                .map_or(Blank, |cell| cell.glyph)
+        };
+        let row_of: HashMap<&str, usize> = commits
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.id.as_str(), i))
+            .collect();
+        for (row, commit) in commits.iter().enumerate() {
+            if is_pseudo_commit(commit) {
+                continue;
+            }
+            let Some(node) = graph.rows[row].cells.iter().position(|c| c.glyph == Node) else {
+                return Some(format!("row {row} ({}) has no node", commit.id));
+            };
+            // Where this commit's edges start: under its node, and at every
+            // fork on its row.
+            let mut starts: Vec<usize> = graph.rows[row]
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    matches!(
+                        c.glyph,
+                        ForkFromLeft | ForkFromRight | EndAndForkLeft | EndAndForkRight
+                    )
+                })
+                .map(|(lane, _)| lane)
+                .collect();
+            // A stacked commit that sends its edge off to the side (a fork
+            // in the main track's colour) has none under its node: the
+            // line drawn there next is not its edge.
+            let detoured = node == 0
+                && main.is_some_and(|track| track.stacked.contains(&commit.id))
+                && graph.rows[row].cells.iter().skip(1).any(|c| {
+                    c.color == MAIN_TRACK_COLOR
+                        && matches!(
+                            c.glyph,
+                            ForkFromLeft | ForkFromRight | EndAndForkLeft | EndAndForkRight
+                        )
+                });
+            if !detoured
+                && row + 1 < commits.len()
+                && matches!(
+                    glyph(row + 1, node),
+                    Vertical
+                        | Cross
+                        | Node
+                        | MergeIntoLeft
+                        | MergeIntoRight
+                        | EndAndForkLeft
+                        | EndAndForkRight
+                )
+            {
+                starts.push(node);
+            }
+            let mut landed: Vec<String> = Vec::new();
+            for lane in starts {
+                let mut at = row + 1;
+                loop {
+                    if at == commits.len() {
+                        landed.push("<bottom>".to_string());
+                        break;
+                    }
+                    if is_pseudo_commit(&commits[at]) {
+                        at += 1;
+                        continue;
+                    }
+                    match glyph(at, lane) {
+                        Vertical | Cross => at += 1,
+                        Node | MergeIntoLeft | MergeIntoRight | EndAndForkLeft
+                        | EndAndForkRight => {
+                            landed.push(commits[at].id.clone());
+                            break;
+                        }
+                        other => {
+                            return Some(format!(
+                                "edge from row {row} ({}) on lane {lane} stops at row {at} on {other:?}",
+                                commit.id
+                            ));
+                        }
+                    }
+                }
+            }
+            let mut expected: Vec<String> = commit
+                .parent_ids
+                .iter()
+                .map(|p| {
+                    if row_of.contains_key(p.as_str()) {
+                        p.clone()
+                    } else {
+                        "<bottom>".to_string()
+                    }
+                })
+                .collect();
+            expected.sort();
+            landed.sort();
+            if landed != expected {
+                return Some(format!(
+                    "row {row} ({}): edges land on {landed:?}, parents are {expected:?}",
+                    commit.id
+                ));
+            }
+        }
+        None
+    }
+
+    /// A small deterministic generator, so a failing seed can be replayed.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) as usize) % n.max(1)
+        }
+    }
+
+    /// A random history listed newest first (children above parents): a
+    /// main line, branches cut from anywhere on it that keep growing and
+    /// sometimes merge back, and a local main that may have diverged.
+    fn random_history(rng: &mut Lcg) -> (Vec<CommitInfo>, MainTrack) {
+        let mut made: Vec<(String, Vec<String>)> = vec![("c0".to_string(), Vec::new())];
+        let mut main_tip = "c0".to_string();
+        let mut heads: Vec<String> = Vec::new();
+        // the local main's tip, once it has left the remote line
+        let mut local: Option<String> = None;
+        let steps = 6 + rng.below(40);
+        for n in 1..=steps {
+            let id = format!("c{n}");
+            let parents = match rng.below(10) {
+                // main moves on, sometimes merging a branch
+                0..=2 => {
+                    let mut parents = vec![main_tip.clone()];
+                    if !heads.is_empty() && rng.below(4) == 0 {
+                        parents.push(heads.swap_remove(rng.below(heads.len())));
+                    }
+                    main_tip = id.clone();
+                    parents
+                }
+                // a new branch from an older main commit
+                3..=4 => {
+                    let base = made[rng.below(made.len())].0.clone();
+                    heads.push(id.clone());
+                    vec![base]
+                }
+                // the local main moves on from where it last met the
+                // remote one
+                5 => {
+                    let tip = local.get_or_insert_with(|| main_tip.clone());
+                    let parents = vec![tip.clone()];
+                    *tip = id.clone();
+                    parents
+                }
+                // an existing branch grows
+                _ if !heads.is_empty() => {
+                    let at = rng.below(heads.len());
+                    let parents = vec![heads[at].clone()];
+                    heads[at] = id.clone();
+                    parents
+                }
+                _ => {
+                    let parents = vec![main_tip.clone()];
+                    main_tip = id.clone();
+                    parents
+                }
+            };
+            made.push((id, parents));
+        }
+        // What `main_track` reports: one line while either side is ahead of
+        // the other along first parents, else the remote line with the
+        // local branch's first-parent commits it does not have stacked.
+        let parents_of: HashMap<&str, &Vec<String>> =
+            made.iter().map(|(id, p)| (id.as_str(), p)).collect();
+        let first_parent_reaches = |from: &str, to: &str| {
+            let mut at = Some(from);
+            while let Some(id) = at {
+                if id == to {
+                    return true;
+                }
+                at = parents_of[id].first().map(String::as_str);
+            }
+            false
+        };
+        let track = match &local {
+            Some(tip) if first_parent_reaches(&main_tip, tip) => MainTrack::line(main_tip.clone()),
+            Some(tip) if first_parent_reaches(tip, &main_tip) => MainTrack::line(tip.clone()),
+            Some(tip) => {
+                let mut remote_has: HashSet<&str> = HashSet::new();
+                let mut pending = vec![main_tip.as_str()];
+                while let Some(id) = pending.pop() {
+                    if remote_has.insert(id) {
+                        pending.extend(parents_of[id].iter().map(String::as_str));
+                    }
+                }
+                let mut stacked = Vec::new();
+                let mut at = Some(tip.as_str());
+                while let Some(id) = at.filter(|id| !remote_has.contains(id)) {
+                    stacked.push(id.to_string());
+                    at = parents_of[id].first().map(String::as_str);
+                }
+                MainTrack {
+                    tip: main_tip.clone(),
+                    stacked,
+                }
+            }
+            None => MainTrack::line(main_tip.clone()),
+        };
+        let commits = made
+            .iter()
+            .rev()
+            .map(|(id, parents)| {
+                commit(id, &parents.iter().map(String::as_str).collect::<Vec<_>>())
+            })
+            .collect();
+        (commits, track)
+    }
+
+    /// The libgit2 backend's order: the remote tip, and those of its
+    /// ancestors listed above the oldest stacked commit, sink to just below
+    /// it (as `repository::stack_local_main_first` does).
+    fn stacked_first(commits: &[CommitInfo], track: &MainTrack) -> Vec<CommitInfo> {
+        let row: HashMap<&str, usize> = commits
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.id.as_str(), i))
+            .collect();
+        let (Some(&floor), Some(&tip_at)) = (
+            track.stacked.last().and_then(|id| row.get(id.as_str())),
+            row.get(track.tip.as_str()),
+        ) else {
+            return commits.to_vec();
+        };
+        if tip_at > floor {
+            return commits.to_vec();
+        }
+        let mut sinking: HashSet<&str> = HashSet::new();
+        let mut pending = vec![track.tip.as_str()];
+        while let Some(id) = pending.pop() {
+            if row.get(id).is_none_or(|&at| at > floor) || !sinking.insert(id) {
+                continue;
+            }
+            pending.extend(commits[row[id]].parent_ids.iter().map(String::as_str));
+        }
+        let upper = &commits[..=floor];
+        upper
+            .iter()
+            .filter(|c| !sinking.contains(c.id.as_str()))
+            .chain(upper.iter().filter(|c| sinking.contains(c.id.as_str())))
+            .chain(&commits[floor + 1..])
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn should_draw_every_edge_to_its_parent_in_random_histories() {
+        for seed in 0..5_000u64 {
+            let mut rng = Lcg(seed);
+            let (by_date, track) = random_history(&mut rng);
+            let reordered = stacked_first(&by_date, &track);
+            for (commits, main) in [
+                (&by_date, None),
+                (&by_date, Some(&track)),
+                (&reordered, Some(&track)),
+            ] {
+                let graph = compute_commit_graph(commits, main);
+                if let Some(problem) = drawn_edges_mismatch(commits, &graph, main) {
+                    let listing: Vec<String> = commits
+                        .iter()
+                        .map(|c| format!("{} <- {:?}", c.id, c.parent_ids))
+                        .collect();
+                    panic!(
+                        "seed {seed}, main {:?}: {problem}\n{}",
+                        main.map(|t| (&t.tip, &t.stacked)),
+                        listing.join("\n")
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn should_layout_linear_history_on_single_lane() {
         // given a -> b -> c (newest first)
@@ -443,7 +803,7 @@ mod tests {
         let graph = compute_commit_graph(&commits, None);
         // then the gutter collapses instead of opening a lane per commit
         assert_eq!(graph.lane_count, 0);
-        assert_eq!(graph.gutter_lanes(), 0);
+        assert_eq!(graph.gutter_lanes(120), 0);
         assert_eq!(graph.rows.len(), 3);
     }
 
@@ -731,6 +1091,47 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_the_stack_edge_when_a_remote_commit_is_dated_between_local_ones() {
+        // given local `l2 → l1 → base` and the remote `r1 → base`, listed by
+        // date with the remote commit between the two local ones (the
+        // order the CLI backend gives)
+        let commits = vec![
+            commit("l2", &["l1"]),
+            commit("r1", &["base"]),
+            commit("l1", &["base"]),
+            commit("base", &[]),
+        ];
+        let track = MainTrack {
+            tip: "r1".to_string(),
+            stacked: vec!["l2".to_string(), "l1".to_string()],
+        };
+        // when
+        let graph = compute_commit_graph(&commits, Some(&track));
+        // then the local tip's edge leaves the main lane before the remote
+        // line takes it
+        assert_eq!(
+            glyphs(&graph.rows[0]),
+            vec![GraphGlyph::Node, GraphGlyph::ForkFromLeft]
+        );
+        assert_eq!(
+            glyphs(&graph.rows[1]),
+            vec![GraphGlyph::Node, GraphGlyph::Vertical]
+        );
+        // and reaches `l1`, which stays on that lane down to the fork point
+        assert_eq!(
+            glyphs(&graph.rows[2]),
+            vec![GraphGlyph::Vertical, GraphGlyph::Node]
+        );
+        assert_eq!(
+            glyphs(&graph.rows[3]),
+            vec![GraphGlyph::Node, GraphGlyph::MergeIntoLeft]
+        );
+        // all of it in the main track's colour
+        assert_eq!(graph.rows[2].cells[1].color, MAIN_TRACK_COLOR);
+        assert_eq!(drawn_edges_mismatch(&commits, &graph, Some(&track)), None);
+    }
+
+    #[test]
     fn should_give_the_local_branch_its_own_lane_when_the_remote_tip_is_listed_first() {
         // given an order with the remote line on top (a backend that does
         // not reorder)
@@ -830,6 +1231,47 @@ mod tests {
         assert_eq!(graph.rows.len(), 3);
         assert!(graph.rows[0].cells.is_empty());
         assert_eq!(glyphs(&graph.rows[1]), vec![GraphGlyph::Node]);
+    }
+
+    /// Twelve branch tips over one root: twelve lanes.
+    fn twelve_tips() -> Vec<CommitInfo> {
+        let mut commits: Vec<CommitInfo> = (0..12)
+            .map(|n| commit(&format!("tip{n}"), &["root"]))
+            .collect();
+        commits.push(commit("root", &[]));
+        commits
+    }
+
+    #[test]
+    fn should_widen_the_gutter_as_far_as_the_row_can_spare() {
+        // given a layout that needs twelve lanes
+        let graph = compute_commit_graph(&twelve_tips(), None);
+        assert_eq!(graph.lane_count, 12);
+        // then a narrow row still gets the minimum
+        assert_eq!(graph.gutter_lanes(80), MIN_GUTTER_LANES);
+        // a wider one the lanes it can spare beside the summary and author
+        assert_eq!(CommitRowLayout::graph_room(200), 200 - 88);
+        assert_eq!(graph.gutter_lanes(88 + 2 * 10), 10);
+        // and a wide one every lane the layout uses, no more
+        assert_eq!(graph.gutter_lanes(200), 12);
+    }
+
+    #[test]
+    fn should_mark_a_row_whose_node_is_past_the_last_lane() {
+        // given the last tip's node on lane 12 of a gutter showing 8
+        let theme = crate::theme::Theme::dark();
+        let graph = compute_commit_graph(&twelve_tips(), None);
+        let row = &graph.rows[11];
+        assert_eq!(row.cells[11].glyph, GraphGlyph::Node);
+        // when
+        let spans = graph_row_spans(row, MIN_GUTTER_LANES, &theme);
+        // then the last column says the node is further right
+        assert_eq!(spans.len(), MIN_GUTTER_LANES);
+        assert_eq!(spans[MIN_GUTTER_LANES - 1].content, "\u{203a} ");
+        assert_eq!(spans[0].content, "\u{2502} ");
+        // while a row with its node in view draws as before
+        let first = graph_row_spans(&graph.rows[0], MIN_GUTTER_LANES, &theme);
+        assert_eq!(first[0].content, "\u{25cf} ");
     }
 
     #[test]

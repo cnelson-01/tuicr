@@ -51,6 +51,13 @@ const MAX_AUTHOR_WIDTH: usize = 20;
 const FIXED_ROW_WIDTH: usize = 26;
 
 impl CommitRowLayout {
+    /// Columns a graph gutter can take in a row `total_width` wide while
+    /// the summary and the author keep their floors.
+    pub fn graph_room(total_width: usize) -> usize {
+        let floors = Self::default();
+        total_width.saturating_sub(FIXED_ROW_WIDTH + floors.summary_width + floors.author_width)
+    }
+
     /// Size the columns to the rows that will be drawn: the branch column
     /// is exactly as wide as the widest row's label chips (capped so a wall
     /// of labels cannot squeeze the summary below its floor, and empty when

@@ -82,7 +82,7 @@ pub(super) fn render_log_pane(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let main_track = main_track_for(main_track, &list.commits, unfiltered && list.has_more);
     let graph = compute_commit_graph(&list.commits, main_track);
-    let gutter_lanes = graph.gutter_lanes();
+    let gutter_lanes = graph.gutter_lanes(inner.width as usize);
     let layout = CommitRowLayout::fit_rows(&list.commits, inner.width as usize, gutter_lanes * 2);
 
     let mut items: Vec<Line> = list
