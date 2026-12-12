@@ -9,7 +9,7 @@ use crate::syntax::SyntaxHighlighter;
 use super::{context, diff, repository, staging};
 use crate::vcs::traits::{
     ChangeKind, CommitInfo, ConflictCommit, DiffWhitespaceMode, MainTrack, MergeConflictInfo,
-    ResolvedRevisionRange, VcsBackend, VcsInfo, VcsType,
+    ResolvedRevisionRange, VcsBackend, VcsChangeStatus, VcsInfo, VcsType,
 };
 
 /// Git backend implementation using the git2/libgit2 library.
@@ -164,6 +164,18 @@ impl VcsBackend for Libgit2Backend {
 
     fn get_unstaged_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
         diff::get_unstaged_diff(&self.repo, &self.whitespace_mode, highlighter)
+    }
+
+    /// `git status`, not libgit2: libgit2 compares the index with the
+    /// working tree on one thread and took 0.9 s on the Linux kernel's
+    /// 90k-file tree, where `git status` (stat calls spread over threads,
+    /// fsmonitor and the untracked cache when set up) takes 0.25 s. This
+    /// is on the way to the first frame. Without a usable `git`, the
+    /// caller falls back to `list_changed_paths`.
+    fn get_change_status(&self) -> Result<VcsChangeStatus> {
+        super::cli::get_cli_change_status(&self.info.root_path).map_err(|err| {
+            TuicrError::UnsupportedOperation(format!("git status unavailable: {err}"))
+        })
     }
 
     fn list_changed_paths(&self, kind: ChangeKind) -> Result<Vec<PathBuf>> {

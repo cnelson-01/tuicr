@@ -540,7 +540,7 @@ fn parse_git_runtime_flags(output: &str) -> (bool, bool) {
     (untracked_cache.unwrap_or(many_files), fsmonitor)
 }
 
-fn get_cli_change_status(workdir: &Path) -> Result<VcsChangeStatus> {
+pub(super) fn get_cli_change_status(workdir: &Path) -> Result<VcsChangeStatus> {
     let output = Command::new("git")
         .current_dir(workdir)
         .args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])

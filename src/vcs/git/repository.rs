@@ -279,32 +279,201 @@ fn first_parent_chain_reaches(repo: &Repository, tip: Oid, ancestor: Oid) -> boo
     false
 }
 
-/// The log's row order for one repository and one set of tips.
+/// The log's rows for one repository and one set of tips, listed as far
+/// as anything has asked so far.
 ///
 /// libgit2 sorts topologically only after reading every reachable commit,
-/// so each call to the walk costs the whole history however few rows are
-/// asked for: 50 ms warm and 400 ms cold on a 57k-commit repository, paid
-/// again for every page, every refresh and every time the selector opens.
-/// The order depends on nothing but the tips, so it is kept until one of
-/// them moves.
+/// so its walk costs the whole history however few rows are asked for:
+/// twelve seconds on the Linux kernel's 1.4M commits, before the first row.
+/// `DateOrder` lists the same order a page at a time, and is kept until one
+/// of the tips moves, so later pages carry on from where the last one
+/// stopped.
 struct HistoryOrder {
     git_dir: PathBuf,
     /// The walk's inputs, in push order: HEAD, local tips, remote tips.
     tips: Vec<Oid>,
-    order: Vec<Oid>,
-    /// Whether `order` is the whole walk or was cut at `MAX_CACHED_HISTORY`.
-    complete: bool,
+    walk: DateOrder,
     /// Its own handle on the repository. libgit2 caches parsed commits per
     /// handle, and the backends reopen theirs after every operation, so
-    /// walking with this one is what keeps a re-walk warm.
+    /// walking with this one is what keeps the walk warm.
     repo: Repository,
 }
 
-/// Commits kept per cached walk (20 bytes each). Rows past this are read
-/// by walking again.
-const MAX_CACHED_HISTORY: usize = 250_000;
-
 static HISTORY_ORDER: Mutex<Option<HistoryOrder>> = Mutex::new(None);
+
+/// How far behind a commit's date the walk reads before it lists that
+/// commit. A child dated earlier than its parent (a skewed clock) is still
+/// listed above it when the skew is less than this.
+const SKEW_ALLOWANCE_SECS: i64 = 24 * 60 * 60;
+
+/// Rows the walk lists, at most, looking for the local main branch's oldest
+/// own commit before it gives up stacking that branch (see
+/// `stack_local_main_first`).
+const STACK_SEARCH_ROWS: usize = 20_000;
+
+/// What the walk knows about a commit it has come across.
+enum Seen {
+    /// Named as a parent (or a tip), not read yet.
+    Found,
+    /// Read: its parents are known. Waits for its read children to be listed.
+    Read {
+        time: i64,
+        parents: Vec<Oid>,
+    },
+    Listed,
+}
+
+/// `git log --date-order` over several tips, listed incrementally: the
+/// newest commit among those whose children are all listed comes next.
+///
+/// Commits are read newest first (a frontier ordered by date) and a commit
+/// is listed only once every child read so far is listed and the frontier
+/// has dropped `SKEW_ALLOWANCE_SECS` below its date, so a child with a
+/// skewed clock is still read, and listed first. Children stay above their
+/// parents, which the commit graph's lanes rely on, for any skew below the
+/// allowance. Equal dates go by the order commits were found in, so the
+/// tips' push order decides between them.
+struct DateOrder {
+    /// Found, not read: newest first, then first found.
+    frontier: std::collections::BinaryHeap<(i64, std::cmp::Reverse<u64>, Oid)>,
+    /// Read, with no read child left to list, in the same order. Entries
+    /// can be stale (a child read since): `next` checks them.
+    ready: std::collections::BinaryHeap<(i64, std::cmp::Reverse<u64>, Oid)>,
+    seen: HashMap<Oid, Seen>,
+    /// When each commit was found, for ties; kept while it is not listed.
+    found_at: HashMap<Oid, u64>,
+    /// Read children not listed yet, per commit. Absent means none.
+    unlisted_children: HashMap<Oid, u32>,
+    found: u64,
+    order: Vec<Oid>,
+}
+
+impl DateOrder {
+    fn new(repo: &Repository, tips: &[Oid]) -> Self {
+        let mut walk = DateOrder {
+            frontier: Default::default(),
+            ready: Default::default(),
+            seen: HashMap::new(),
+            found_at: HashMap::new(),
+            unlisted_children: HashMap::new(),
+            found: 0,
+            order: Vec::new(),
+        };
+        for tip in tips {
+            walk.find(repo, *tip);
+        }
+        walk
+    }
+
+    fn find(&mut self, repo: &Repository, oid: Oid) {
+        if self.seen.contains_key(&oid) {
+            return;
+        }
+        // A tip or parent that cannot be read (a shallow or partial clone)
+        // is left out, as libgit2's walk leaves it out.
+        let Ok(commit) = repo.find_commit(oid) else {
+            return;
+        };
+        let time = commit.time().seconds();
+        let at = self.found;
+        self.found += 1;
+        self.seen.insert(oid, Seen::Found);
+        self.found_at.insert(oid, at);
+        self.frontier.push((time, std::cmp::Reverse(at), oid));
+    }
+
+    fn read_next(&mut self, repo: &Repository) {
+        let Some((time, at, oid)) = self.frontier.pop() else {
+            return;
+        };
+        let parents: Vec<Oid> = repo
+            .find_commit(oid)
+            .map(|commit| commit.parent_ids().collect())
+            .unwrap_or_default();
+        for parent in &parents {
+            self.find(repo, *parent);
+            // A parent already listed is a child skewed past the allowance:
+            // nothing can be done about its place any more.
+            if matches!(self.seen.get(parent), Some(Seen::Found | Seen::Read { .. })) {
+                *self.unlisted_children.entry(*parent).or_insert(0) += 1;
+            }
+        }
+        self.seen.insert(oid, Seen::Read { time, parents });
+        if !self.unlisted_children.contains_key(&oid) {
+            self.ready.push((time, at, oid));
+        }
+    }
+
+    /// The newest commit that may be listed now, with stale entries gone.
+    fn ready_time(&mut self) -> Option<i64> {
+        while let Some(&(time, _, oid)) = self.ready.peek() {
+            let listable = matches!(self.seen.get(&oid), Some(Seen::Read { .. }))
+                && !self.unlisted_children.contains_key(&oid);
+            if listable {
+                return Some(time);
+            }
+            self.ready.pop();
+        }
+        None
+    }
+
+    /// Lists the next row; `false` once every commit is listed.
+    fn list_next(&mut self, repo: &Repository) -> bool {
+        loop {
+            let ready = self.ready_time();
+            match (self.frontier.peek().map(|&(time, _, _)| time), ready) {
+                (None, None) => return false,
+                (Some(found), Some(ready)) if found < ready.saturating_sub(SKEW_ALLOWANCE_SECS) => {
+                    break;
+                }
+                (Some(_), _) => self.read_next(repo),
+                (None, Some(_)) => break,
+            }
+        }
+        let Some((_, _, oid)) = self.ready.pop() else {
+            return false;
+        };
+        let Some(Seen::Read { parents, .. }) = self.seen.insert(oid, Seen::Listed) else {
+            return true;
+        };
+        self.found_at.remove(&oid);
+        for parent in parents {
+            let Some(count) = self.unlisted_children.get_mut(&parent) else {
+                continue;
+            };
+            *count -= 1;
+            if *count > 0 {
+                continue;
+            }
+            self.unlisted_children.remove(&parent);
+            if let (Some(Seen::Read { time, .. }), Some(at)) =
+                (self.seen.get(&parent), self.found_at.get(&parent))
+            {
+                self.ready.push((*time, std::cmp::Reverse(*at), parent));
+            }
+        }
+        self.order.push(oid);
+        true
+    }
+
+    /// Lists rows until there are `rows`, or every commit is listed.
+    fn fill_to(&mut self, repo: &Repository, rows: usize) {
+        while self.order.len() < rows && self.list_next(repo) {}
+    }
+
+    /// Lists rows until `oid` is listed, at most `limit` of them; its row.
+    fn fill_until(&mut self, repo: &Repository, oid: Oid, limit: usize) -> Option<usize> {
+        if let Some(at) = self.order.iter().position(|listed| *listed == oid) {
+            return Some(at);
+        }
+        while self.order.len() < limit && self.list_next(repo) {
+            if self.order.last() == Some(&oid) {
+                return Some(self.order.len() - 1);
+            }
+        }
+        None
+    }
+}
 
 /// Tips the log walks, in the order they are pushed: HEAD, then every
 /// local branch, then every remote-tracking branch. Tips go in sorted by
@@ -328,23 +497,9 @@ fn history_tips(repo: &Repository, branch_tip_names: &HashMap<Oid, Vec<String>>)
     tips
 }
 
-/// Walk every local and remote-tracking branch, not just HEAD, so the
-/// selector can show branch tracks and commits that exist only on a
-/// remote. TOPOLOGICAL | TIME matches `git log --date-order`: rows sort by
-/// commit date while children stay above parents, which the commit-graph
-/// lane layout relies on.
-fn history_walk<'r>(repo: &'r Repository, tips: &[Oid]) -> Result<git2::Revwalk<'r>> {
-    let mut revwalk = repo.revwalk()?;
-    for tip in tips {
-        let _ = revwalk.push(*tip);
-    }
-    revwalk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
-    Ok(revwalk)
-}
-
-/// Reorder `order` so the local main branch's own commits come before the
-/// remote line they are drawn on top of (`MainTrack::stacked` above
-/// `MainTrack::tip`).
+/// Reorder the listed rows so the local main branch's own commits come
+/// before the remote line they are drawn on top of (`MainTrack::stacked`
+/// above `MainTrack::tip`).
 ///
 /// Date order puts whichever side committed last on top, so a fetch that
 /// brings newer commits would list the remote tip first and leave the graph
@@ -353,8 +508,9 @@ fn history_walk<'r>(repo: &'r Repository, tips: &[Oid]) -> Result<git2::Revwalk<
 /// its ancestors that sit above the stack's oldest commit sink to just
 /// below it, keeping their own order: everything they depend on is already
 /// further down, and everything that depends on them stays where it is,
-/// above.
-fn stack_local_main_first(repo: &Repository, order: &mut Vec<Oid>) {
+/// above. Only rows down to the stack's oldest commit move, so the walk
+/// lists that far first and later rows are appended as usual.
+fn stack_local_main_first(repo: &Repository, walk: &mut DateOrder) {
     let Some(track) = main_track(repo) else {
         return;
     };
@@ -364,29 +520,33 @@ fn stack_local_main_first(repo: &Repository, order: &mut Vec<Oid>) {
     ) else {
         return;
     };
-    let positions: HashMap<Oid, usize> = order.iter().enumerate().map(|(i, o)| (*o, i)).collect();
-    let (Some(&floor), Some(&tip_at)) = (positions.get(&oldest), positions.get(&tip)) else {
+    let Some(floor) = walk.fill_until(repo, oldest, STACK_SEARCH_ROWS) else {
         return;
     };
-    if tip_at > floor {
+    let order = &mut walk.order;
+    let positions: HashMap<Oid, usize> = order[..=floor]
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (*o, i))
+        .collect();
+    if !positions.contains_key(&tip) {
         return;
     }
     let mut sinking: std::collections::HashSet<Oid> = std::collections::HashSet::new();
     let mut pending = vec![tip];
     while let Some(oid) = pending.pop() {
-        if positions.get(&oid).is_none_or(|&at| at > floor) || !sinking.insert(oid) {
+        if !positions.contains_key(&oid) || !sinking.insert(oid) {
             continue;
         }
         if let Ok(commit) = repo.find_commit(oid) {
             pending.extend(commit.parent_ids());
         }
     }
-    let (upper, lower) = order.split_at(floor + 1);
-    let mut fixed = Vec::with_capacity(order.len());
+    let upper: Vec<Oid> = order[..=floor].to_vec();
+    let mut fixed = Vec::with_capacity(upper.len());
     fixed.extend(upper.iter().filter(|oid| !sinking.contains(oid)));
     fixed.extend(upper.iter().filter(|oid| sinking.contains(oid)));
-    fixed.extend(lower);
-    *order = fixed;
+    order.splice(..=floor, fixed);
 }
 
 /// Rows `offset..offset + limit` of the log's order, from the kept walk
@@ -402,44 +562,28 @@ fn history_page(repo: &Repository, tips: &[Oid], offset: usize, limit: usize) ->
         // Reuse the kept handle for the same repository: its commit cache
         // is what makes this walk cheap.
         let walker = match slot.take() {
-            Some(kept) if kept.git_dir == repo.path() => Some(kept.repo),
-            _ => Repository::open(repo.path()).ok(),
+            Some(kept) if kept.git_dir == repo.path() => kept.repo,
+            _ => Repository::open(repo.path())?,
         };
-        if let Some(walker) = walker {
-            let mut order = Vec::new();
-            let mut complete = true;
-            for oid in history_walk(&walker, tips)? {
-                if order.len() == MAX_CACHED_HISTORY {
-                    complete = false;
-                    break;
-                }
-                order.push(oid?);
-            }
-            stack_local_main_first(&walker, &mut order);
-            *slot = Some(HistoryOrder {
-                git_dir: repo.path().to_path_buf(),
-                tips: tips.to_vec(),
-                order,
-                complete,
-                repo: walker,
-            });
-        }
+        let mut walk = DateOrder::new(&walker, tips);
+        stack_local_main_first(&walker, &mut walk);
+        *slot = Some(HistoryOrder {
+            git_dir: repo.path().to_path_buf(),
+            tips: tips.to_vec(),
+            walk,
+            repo: walker,
+        });
     }
-    match slot.as_ref() {
-        Some(kept) if kept.complete || offset.saturating_add(limit) <= kept.order.len() => Ok(kept
-            .order
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .copied()
-            .collect()),
-        // Past what is kept, or no second handle could be opened.
-        _ => history_walk(repo, tips)?
-            .skip(offset)
-            .take(limit)
-            .map(|oid| oid.map_err(Into::into))
-            .collect(),
-    }
+    let kept = slot.as_mut().expect("history walk kept above");
+    kept.walk.fill_to(&kept.repo, offset.saturating_add(limit));
+    Ok(kept
+        .walk
+        .order
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .copied()
+        .collect())
 }
 
 pub fn get_recent_commits(
@@ -678,6 +822,50 @@ mod tests {
         let tree = parent.tree().expect("tree");
         repo.commit(None, &sig, &sig, message, &tree, &[&parent])
             .expect("commit")
+    }
+
+    #[test]
+    fn should_list_a_child_with_a_skewed_clock_above_its_parent() {
+        // given a parent dated an hour after its child (a skewed clock),
+        // and an unrelated commit dated between the two
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let repo = Repository::init(temp_dir.path()).expect("failed to init repo");
+        repo.set_head("refs/heads/master").expect("head");
+        let base = commit(&repo, "base", 1_700_000_000);
+        let side = loose_commit(&repo, "side", 1_700_001_800, base);
+        repo.reference("refs/heads/side", side, true, "test")
+            .expect("side ref");
+        commit(&repo, "parent", 1_700_003_600);
+        commit(&repo, "child", 1_700_000_100);
+
+        // when
+        let rows = summaries(&repo, 0, 10);
+
+        // then the child stays above its parent; `side` is the newest
+        // commit with nothing above it to wait for, so it leads
+        assert_eq!(rows, vec!["side", "child", "parent", "base"]);
+    }
+
+    #[test]
+    fn should_page_through_the_same_order_as_one_long_read() {
+        // given a history longer than one page
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let repo = Repository::init(temp_dir.path()).expect("failed to init repo");
+        repo.set_head("refs/heads/master").expect("head");
+        for i in 0..25 {
+            commit(&repo, &format!("c{i}"), 1_700_000_000 + i * 60);
+        }
+
+        // when read in pages of seven
+        let mut paged = Vec::new();
+        for offset in (0..25).step_by(7) {
+            paged.extend(summaries(&repo, offset, 7));
+        }
+
+        // then the pages join into the whole log, newest first
+        let expected: Vec<String> = (0..25).rev().map(|i| format!("c{i}")).collect();
+        assert_eq!(paged, expected);
+        assert_eq!(summaries(&repo, 0, 100), expected);
     }
 
     #[test]
