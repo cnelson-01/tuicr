@@ -738,8 +738,8 @@ pub use code_view::{
 pub use console::ConsoleView;
 pub use editor_pane::{EditorPaneFiles, EditorPaneHost, EditorRoute};
 pub use fetch_all::{FetchAllJob, FetchAllRow, RepoFetchState};
-pub(crate) use find::hit_char_column;
 pub use find::{FIND_MAX_HITS, FindHit, FindPreview, FindState, ResultList};
+pub(crate) use find::{hit_char_column, word_at};
 pub use git_ops::{GitThen, PendingGit, RepoStatus};
 pub use history::HistoryAction;
 pub use launch::{LaunchSettings, MIN_WIDTH_FOR_FILE_LIST};

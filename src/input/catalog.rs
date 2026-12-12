@@ -254,6 +254,7 @@ pub const ENTRIES: &[Entry] = &[
     e(Code, "Code view", "} / {", "Next / previous file of the review", Keys("}")),
     e(Code, "Code view", "/", "Search the file (n / N repeat)", Keys("/")),
     e(Code, "Code view", "<leader>F", "Find in files: hits open here, n / N go through the file", Keys("<leader>F")),
+    e(Code, "Code view", "<leader>*", "Find a word of the cursor line in every file", Keys("<leader>*")),
     e(Code, "Code view", "<leader>m / <leader>M", "Next / previous find-in-files match, in any file", Keys("<leader>m")),
     e(Code, "Code view", "e", "Open the file in the editor at this line", Keys("e")),
     e(Code, "Code view", "Tab", "Next pane: tree, file, history", Keys("<Tab>")),
@@ -326,6 +327,8 @@ pub const ENTRIES: &[Entry] = &[
     e(Global, "Find", "<leader>m", "Next find-in-files match, in whichever file", Keys("<leader>m")),
     e(Global, "Find", "<leader>M", "Previous find-in-files match, in whichever file", Keys("<leader>M")),
     e(Global, "Find", ":cnext / :cprev", "Next / previous find-in-files match", Cmd("cnext")),
+    e(Global, "Find", "<leader>*", "Find a word of the cursor line in every file (whole word)", Keys("<leader>*")),
+    e(Global, "Find", ":find -w WORD", "Find a whole word, case and all", Prompt("find -w ")),
     // ── Code intelligence (C/C++, through clangd) ────────────────────────
     e(Diff, "Code", "<leader>d", "Go to the definition of a symbol on the line (C/C++)", Keys("<leader>d")),
     e(Diff, "Code", "<leader>u", "Find usages of a symbol on the line (C/C++)", Keys("<leader>u")),

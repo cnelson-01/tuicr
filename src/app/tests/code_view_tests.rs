@@ -1230,3 +1230,129 @@ fn the_results_show_the_selected_hit_in_its_file_beside_the_list() {
         rows.join("\n")
     );
 }
+
+#[test]
+fn the_preview_has_a_cursor_and_star_finds_the_word_under_it_everywhere() {
+    let fx = Fixture::new();
+    fx.write(
+        "src/calc.rs",
+        "fn area(w: u32) -> u32 {\n    scale(w) + 1\n}\nfn scale(x: u32) -> u32 { x * 2 }\n",
+    );
+    fx.write(
+        "docs/notes.md",
+        "scale but not scaled\nscale_factor\nScale\n",
+    );
+    let mut app = fx.app_with_an_edit();
+    find(&mut app, "area");
+    wait_for_find(&mut app);
+    assert_eq!(hits(&app), [("src/calc.rs".to_string(), 1)]);
+
+    // Tab puts the cursor in the preview, on the hit
+    handle_find_results_action(&mut app, Action::ToggleFocus);
+    assert!(app.find.preview_focus);
+    screen(&mut app, 140, 20);
+    // down a line, then the word there
+    handle_find_results_action(&mut app, Action::CursorDown(1));
+    let rows = screen(&mut app, 140, 20);
+    row_with(&rows, "  2     scale(w) + 1");
+    handle_find_results_action(&mut app, Action::FindWord);
+    wait_for_find(&mut app);
+    assert!(app.find.word);
+    assert_eq!(
+        hits(&app),
+        [
+            ("docs/notes.md".to_string(), 1),
+            ("src/calc.rs".to_string(), 2),
+            ("src/calc.rs".to_string(), 4),
+        ],
+        "whole words, case and all"
+    );
+    assert!(!app.find.preview_focus, "a new search starts in the list");
+
+    // Ctrl-o goes back to the search before, on the hit it was on
+    handle_find_results_action(&mut app, Action::FindBack);
+    assert_eq!(app.find.query, "area");
+    assert!(!app.find.word);
+    wait_for_find(&mut app);
+    assert_eq!(hits(&app), [("src/calc.rs".to_string(), 1)]);
+
+    // `*` in the list takes the word at the hit
+    handle_find_results_action(&mut app, Action::FindWord);
+    assert_eq!(app.find.query, "area");
+    assert!(app.find.word);
+    wait_for_find(&mut app);
+
+    // w / b in the preview move word by word, across lines
+    handle_find_results_action(&mut app, Action::ToggleFocus);
+    // area → w → u32 → u32 → scale on the next line
+    for _ in 0..4 {
+        handle_find_results_action(&mut app, Action::ScrollRight(1));
+    }
+    let cursor = app.find.cursor.expect("a cursor");
+    assert_eq!((cursor.line, cursor.col), (1, 4), "on `scale` of line 2");
+    handle_find_results_action(&mut app, Action::ScrollLeft(1));
+    let cursor = app.find.cursor.expect("a cursor");
+    assert_eq!((cursor.line, cursor.col), (0, 19), "back on the last `u32`");
+
+    // Esc in the preview is back to the list
+    handle_find_results_action(&mut app, Action::ExitMode);
+    assert!(!app.find.preview_focus);
+    assert_eq!(app.input_mode, InputMode::FindResults);
+
+    // Enter in the preview opens the cursor's line, not the hit's
+    handle_find_results_action(&mut app, Action::ToggleFocus);
+    handle_find_results_action(&mut app, Action::CursorDown(3));
+    handle_find_results_action(&mut app, Action::SubmitInput);
+    // the untracked file is part of the review: the diff, at that line
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(message(&app), "src/calc.rs:4");
+}
+
+#[test]
+fn leader_star_finds_a_word_of_the_diff_line_and_asks_which_when_there_are_several() {
+    let fx = Fixture::new();
+    fx.write(LIB, "one\nTWO\nthree\nFOUR five\nfive\nsix\n");
+    let mut app = fx.app_on_the_working_tree();
+    app.go_to_source_line(2, LineSide::New);
+    app.find_word_under_cursor();
+    assert_eq!(
+        app.input_mode,
+        InputMode::FindResults,
+        "one word: no question"
+    );
+    assert_eq!(app.find.query, "TWO");
+    wait_for_find(&mut app);
+    app.exit_find_results();
+
+    app.go_to_source_line(4, LineSide::New);
+    app.find_word_under_cursor();
+    assert_eq!(app.input_mode, InputMode::Confirm, "two words: which?");
+    app.choose('2');
+    assert_eq!(app.find.query, "five");
+    wait_for_find(&mut app);
+    assert_eq!(hits(&app), [(LIB.to_string(), 4), (LIB.to_string(), 5)]);
+}
+
+#[test]
+fn leader_star_in_the_code_view_asks_over_it_and_opens_the_hits_there() {
+    let fx = Fixture::new();
+    fx.write(LIB, "one\nTWO\nthree\nFOUR five\nfive\nsix\n");
+    let mut app = fx.app_on_the_working_tree();
+    app.go_to_source_line(4, LineSide::New);
+    app.open_code_view(false);
+    assert_eq!(app.input_mode, InputMode::CodeView);
+    assert_eq!(cursor_line(&app), (4, "FOUR five".to_string()));
+    app.find_word_under_cursor();
+    assert_eq!(app.input_mode, InputMode::Confirm);
+    assert!(
+        app.code_view_active(),
+        "the code view stays behind the question"
+    );
+    app.choose('2');
+    wait_for_find(&mut app);
+    assert!(app.find.from_code_view);
+    handle_find_results_action(&mut app, Action::CursorDown(1));
+    handle_find_results_action(&mut app, Action::SubmitInput);
+    assert_eq!(app.input_mode, InputMode::CodeView);
+    assert_eq!(cursor_line(&app), (5, "five".to_string()));
+}

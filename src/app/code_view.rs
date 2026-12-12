@@ -1050,6 +1050,11 @@ impl App {
             }
             InputMode::Help => self.overlay_return_mode == code,
             InputMode::FindResults => self.find.from_code_view,
+            // A choice asked from the code view (`<leader>*`'s word).
+            InputMode::Confirm => self
+                .pending_choice
+                .as_ref()
+                .is_some_and(|choice| choice.return_mode == code),
             InputMode::Palette => self.palette.as_ref().is_some_and(|p| p.return_mode == code),
             InputMode::Console => self.console.as_ref().is_some_and(|c| c.return_mode == code),
             InputMode::BranchPicker => self

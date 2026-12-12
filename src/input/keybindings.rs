@@ -68,6 +68,11 @@ pub enum Action {
     // Panel focus
     ToggleFocus,
     ToggleFocusReverse,
+    /// `*` in the find results: the word at the hit, or under the
+    /// preview's cursor, found everywhere.
+    FindWord,
+    /// `Ctrl-o` in the find results: the search before this one.
+    FindBack,
     SelectFile,
 
     // Review actions
@@ -748,6 +753,16 @@ fn map_find_results_mode(key: KeyEvent, leader_key: char) -> Action {
         (KeyCode::Char('g'), KeyModifiers::NONE) => Action::GoToTop,
         (KeyCode::Char('G'), _) => Action::GoToBottom,
         (KeyCode::Char(':'), _) => Action::EnterCommandMode,
+        // The preview beside the list: Tab / l go in, h / Tab come out;
+        // inside, h / l and b / w move by word.
+        (KeyCode::Tab, KeyModifiers::NONE) => Action::ToggleFocus,
+        (KeyCode::BackTab, _) => Action::ToggleFocusReverse,
+        (KeyCode::Char('l') | KeyCode::Right, KeyModifiers::NONE)
+        | (KeyCode::Char('w'), KeyModifiers::NONE) => Action::ScrollRight(1),
+        (KeyCode::Char('h') | KeyCode::Left, KeyModifiers::NONE)
+        | (KeyCode::Char('b'), KeyModifiers::NONE) => Action::ScrollLeft(1),
+        (KeyCode::Char('*'), _) => Action::FindWord,
+        (KeyCode::Char('o'), KeyModifiers::CONTROL) => Action::FindBack,
         _ => Action::None,
     }
 }

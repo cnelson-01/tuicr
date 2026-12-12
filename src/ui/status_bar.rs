@@ -680,10 +680,20 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
             .chain([pinned("\u{21b5} default"), pinned("esc cancel")])
             .collect(),
         InputMode::Confirm => vec![pinned("y yes"), pinned("n no")],
+        InputMode::FindResults if app.find.preview_focus => vec![
+            hint("j/k line"),
+            hint("w/b word"),
+            hint("* find word"),
+            hint("\u{21b5} open line"),
+            hint("^o back"),
+            pinned("tab/esc list"),
+        ],
         InputMode::FindResults => vec![
             hint("j/k move"),
             hint("\u{21b5} open"),
-            hint("e editor"),
+            hint("tab preview"),
+            hint("* find word"),
+            hint("^o back"),
             hint("/ or ;F new search"),
             hint(";m ;M step"),
             pinned("esc close"),

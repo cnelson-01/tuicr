@@ -58,7 +58,7 @@ const RESULT_MESSAGE_TTL: Duration = Duration::from_secs(8);
 
 /// Keys of the symbol picker, in order: digits, then letters. `y` and `n`
 /// answer every confirm prompt, so they are not offered.
-const PICK_KEYS: &str = "123456789abcdefghijklmopqrstuvwxz";
+pub(in crate::app) const PICK_KEYS: &str = "123456789abcdefghijklmopqrstuvwxz";
 
 const MSG_DISABLED: &str =
     "Code intelligence is off: set enabled = true under [lsp] in the config to use it";
@@ -534,7 +534,7 @@ impl App {
     /// The side and character offset of a mouse position on the cursor
     /// row: the start of a selection, else the last click. `None` when
     /// neither is on this row, or the row has changed since.
-    fn lsp_click_on_cursor_row(&self) -> Option<(LineSide, usize)> {
+    pub(in crate::app) fn lsp_click_on_cursor_row(&self) -> Option<(LineSide, usize)> {
         let cursor = self.diff_state.cursor_line;
         let point = match self.visual_selection {
             Some(selection) => selection.ordered().0,

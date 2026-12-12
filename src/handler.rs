@@ -2400,7 +2400,16 @@ fn handle_commit_filter_action(app: &mut App, action: Action) {
 
 /// Keys in the find-in-files results view.
 pub fn handle_find_results_action(app: &mut App, action: Action) {
+    if app.find.preview_focus {
+        handle_find_preview_action(app, action);
+        return;
+    }
     match action {
+        Action::ToggleFocus | Action::ToggleFocusReverse | Action::ScrollRight(_) => {
+            app.find_focus_preview()
+        }
+        Action::FindWord => app.find_word_in_results(),
+        Action::FindBack => app.find_go_back(),
         Action::CursorDown(n) | Action::MouseScrollDown(n) => app.find_select_down(n),
         Action::CursorUp(n) | Action::MouseScrollUp(n) => app.find_select_up(n),
         Action::HalfPageDown => app.find_page(true, true),
@@ -2414,6 +2423,36 @@ pub fn handle_find_results_action(app: &mut App, action: Action) {
         Action::BeginTargetFilter => app.start_find_prompt(),
         Action::EnterCommandMode => app.enter_command_mode(),
         Action::ExitMode => app.exit_find_results(),
+        _ => {}
+    }
+}
+
+/// Keys while the find preview has the cursor.
+fn handle_find_preview_action(app: &mut App, action: Action) {
+    let rows = app.find.viewport_height.max(2);
+    let signed = |n: usize| isize::try_from(n).unwrap_or(isize::MAX);
+    match action {
+        Action::CursorDown(n) | Action::MouseScrollDown(n) => {
+            app.find_preview_move(signed(n.max(1)))
+        }
+        Action::CursorUp(n) | Action::MouseScrollUp(n) => app.find_preview_move(-signed(n.max(1))),
+        Action::HalfPageDown => app.find_preview_move(signed(rows / 2)),
+        Action::HalfPageUp => app.find_preview_move(-signed(rows / 2)),
+        Action::PageDown => app.find_preview_move(signed(rows)),
+        Action::PageUp => app.find_preview_move(-signed(rows)),
+        Action::GoToTop => app.find_preview_to(false),
+        Action::GoToBottom => app.find_preview_to(true),
+        Action::ScrollRight(_) => app.find_preview_word(true),
+        Action::ScrollLeft(_) => app.find_preview_word(false),
+        Action::SubmitInput => app.find_preview_open(false),
+        Action::EditFile => app.find_preview_open(true),
+        Action::FindWord => app.find_word_in_results(),
+        Action::FindBack => app.find_go_back(),
+        Action::BeginTargetFilter => app.start_find_prompt(),
+        Action::EnterCommandMode => app.enter_command_mode(),
+        Action::ToggleFocus | Action::ToggleFocusReverse | Action::ExitMode => {
+            app.find_focus_list()
+        }
         _ => {}
     }
 }

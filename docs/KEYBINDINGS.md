@@ -202,6 +202,7 @@ considers files that pass the active filters.
 | `<leader>r` | Open the [repo switcher](#repo-switcher): jump to a repository tuicr was opened in before (also `:repos`). `<leader>r` `Enter` flips between the last two |
 | `<leader>F` | Find in files: brings the last results back, on the hit last opened; with none, opens the command line with `find ` (`f` always prompts in the diff, file tree and changes window) |
 | `<leader>m` / `<leader>M` | Next / previous match of the last find in files, in whichever file (also `:cnext` / `:cprev`). See [Find in files](#find-in-files) |
+| `<leader>*` | Find a word of the cursor line in every file, as a whole word: the word clicked on, the line's only one, or one picked from a prompt |
 | `<leader>a` | Toggle the blame gutter (also `:blame`, `:set blame!`) |
 | `<leader>A` | Load the commit that last changed the cursor line as the review (also `:blame-commit`); works with the gutter off |
 | `<leader>v` | Open the file under the cursor in the [code view](#code-view): the whole file with its blame, and the project's folder tree beside it (also `:code`). The same key comes back to the review |
@@ -631,6 +632,7 @@ A jump is anything that moves you somewhere else: opening a file, showing anothe
 | `/` then `n` / `N` | Search the file (same pattern rules as the diff search); `Esc` clears |
 | `<leader>F`, `:find <text>` | [Find in files](#find-in-files) from the code view: the results replace it, and `Enter` opens the hit here, with the text as the file's search so `n` / `N` go through the matches in it |
 | `<leader>m` / `<leader>M` | Next / previous find-in-files match, opening its file here (also `:cnext` / `:cprev`) |
+| `<leader>*` | Find a word of the cursor line in every file (whole word) |
 | `f` | Go to a file by name: type part of it, `↑` / `↓` to choose, `Enter` to open |
 | `H` | File history panel on / off |
 | `e` | Edit the file at the cursor line in the [embedded editor](#embedded-editor) (or `$EDITOR`); leaving the editor comes back to the code view, re-read |
@@ -681,7 +683,8 @@ places the cursor, opens a file or picks a revision.
 
 `:find <text>` (or `f`, which pre-fills the command line) searches the working tree with
 `rg`, falling back to `git grep` when ripgrep is not installed. The text is matched
-literally, case-insensitively unless it contains an uppercase letter. The results open at
+literally, case-insensitively unless it contains an uppercase letter; `:find -w <word>`
+matches the whole word, case and all. The results open at
 once and fill in as the search reads; it runs in the background, and a new search stops the
 one before. Once it finishes, the hits are sorted by file and line. The results take the
 whole main area: the list on the left and, in a window at least 110 columns wide, the
@@ -694,8 +697,23 @@ preview follows the selection as you move. `:def` / `:usages` lists show the sam
 | `Enter` | From the code view: open the hit there. From the review: jump to the hit when its file is in the loaded diff, otherwise open the editor there (embedded, or `$EDITOR`) |
 | `e` | Open the editor at the hit regardless |
 | `/` or `<leader>F` | Start a new search |
+| `Tab` / `l` | Move into the preview: a cursor on the hit, in its file |
+| `*` | Find the word at the hit (or under the preview's cursor) in every file, as a whole word |
+| `Ctrl-o` | Back to the search before, on the hit you were on |
 | `<leader>m` / `<leader>M` | Open the next / previous hit, as from anywhere else |
 | `Esc` / `q` | Back to the diff or the code view; `<leader>F` or `:find` brings the results back, on the hit last opened |
+
+**The preview's cursor.** `Tab` or `l` moves the keys into the preview: `j` / `k`,
+`Ctrl-d` / `Ctrl-u` and `g` / `G` move by line, `w` / `b` (or `l` / `h`) by word, and the
+word under the cursor is marked. `Enter` / `e` open that line, `*` finds that word, `Tab` or
+`Esc` go back to the list. Moving the list's selection puts the cursor back on the hit.
+
+**Hopping between usages.** `*` and `<leader>*` search for a whole word, case and all, so
+`scale` does not match `scaled` or `Scale`. From the diff or the code view, `<leader>*`
+takes the word you last clicked on the cursor line, the line's only word, or asks which.
+In the results, `*` takes the word at the selected hit, or under the preview's cursor: from
+a call, move onto the function's name and press `*` to list its uses, and again from there.
+`Ctrl-o` goes back one search at a time.
 
 **Stepping through the hits.** `<leader>m` and `<leader>M` (or `:cnext` / `:cprev`) go to the
 next and previous hit without the list, crossing into the next file; the first step opens

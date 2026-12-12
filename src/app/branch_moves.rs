@@ -119,6 +119,8 @@ pub enum ChoiceThen {
     /// Which symbol on the cursor line to look up; the choices are in
     /// `App::lsp` (`src/app/lsp.rs`).
     LspSymbol,
+    /// Which word on the cursor line to find everywhere (`<leader>*`).
+    FindWord(Vec<String>),
 }
 
 /// A prompt answered with one key out of several (`ConfirmAction::Choice`).
@@ -1011,6 +1013,15 @@ impl App {
                 self.carry_head_move(head_move, files, key == 's');
             }
             ChoiceThen::LspSymbol => self.lsp_pick_symbol(key),
+            ChoiceThen::FindWord(words) => {
+                let chosen = super::lsp::PICK_KEYS
+                    .chars()
+                    .position(|candidate| candidate == key)
+                    .and_then(|index| words.get(index));
+                if let Some(word) = chosen {
+                    self.find_word(word);
+                }
+            }
         }
     }
 
@@ -1030,7 +1041,7 @@ impl App {
                 match prompt.then {
                     ChoiceThen::InTheWay { head_move, .. } => self.keep_undo(head_move),
                     ChoiceThen::LspSymbol => self.lsp_cancel_pick(),
-                    ChoiceThen::Reset { .. } => {}
+                    ChoiceThen::Reset { .. } | ChoiceThen::FindWord(_) => {}
                 }
             }
             None => self.input_mode = InputMode::Normal,

@@ -21,8 +21,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{App, InputMode};
+use super::{App, ChoiceOption, ChoicePrompt, ChoiceThen, InputMode};
 use crate::editor::EditorTarget;
+use crate::lsp::symbol::{Ident, candidates, identifiers};
 use crate::model::LineSide;
 use crate::syntax::HighlightedSpans;
 use crate::vcs::git::file_view::{self, FileContent};
@@ -68,7 +69,44 @@ pub struct FindState {
     pub visited: bool,
     /// The selected hit's file, for the preview beside the list.
     pub preview: Option<FindPreview>,
+    /// A whole-word, case-sensitive search (`*`, `:find -w`), not a
+    /// fixed-string smart-case one.
+    pub word: bool,
+    /// The keys move a cursor in the preview, not the list's selection.
+    pub preview_focus: bool,
+    /// The preview's cursor; `None` until the preview is focused, and
+    /// again whenever the selection moves.
+    pub cursor: Option<PreviewCursor>,
+    /// Searches this one was reached from with `*`, newest last, for
+    /// `Ctrl-o`.
+    pub back: Vec<FindBack>,
 }
+
+/// The cursor in the preview: a line, a byte column in it (the word there
+/// is the one `*` searches for), and the first line on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewCursor {
+    pub line: usize,
+    pub col: usize,
+    pub top: usize,
+}
+
+/// A search to go back to, and the hit that was selected in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindBack {
+    pub query: String,
+    pub word: bool,
+    pub hit: Option<FindHit>,
+}
+
+/// Lines kept between the preview's cursor and the edge of the window.
+const PREVIEW_SCROLL_MARGIN: usize = 3;
+
+/// Lines `w` / `b` look through for the next word.
+const PREVIEW_WORD_SEARCH_LINES: usize = 200;
+
+/// Searches kept for `Ctrl-o`.
+const FIND_BACK_LIMIT: usize = 50;
 
 /// What the results view shows of the selected hit's file: the working
 /// tree's copy (what was searched), read when the selection moves to
@@ -149,6 +187,7 @@ pub(crate) struct FindJob {
     cancel: Arc<AtomicBool>,
     root: PathBuf,
     query: String,
+    word: bool,
     /// Hits held back while a cached list is on screen: they replace it,
     /// if they differ, once the search has finished.
     holding: Option<Vec<FindHit>>,
@@ -170,6 +209,7 @@ impl Drop for FindJob {
 pub(crate) struct CachedFind {
     root: PathBuf,
     query: String,
+    word: bool,
     hits: Vec<FindHit>,
     tool: &'static str,
     truncated: bool,
@@ -188,11 +228,12 @@ const FIND_BATCH_EVERY: Duration = Duration::from_millis(30);
 fn stream_search(
     root: &Path,
     query: &str,
+    word: bool,
     child_slot: &Mutex<Option<Child>>,
     cancel: &AtomicBool,
     tx: &Sender<FindEvent>,
 ) -> std::result::Result<FindDone, String> {
-    let case_insensitive = query.chars().all(|c| !c.is_uppercase());
+    let case_insensitive = !word && query.chars().all(|c| !c.is_uppercase());
     let mut rg_args = vec![
         "--line-number",
         "--column",
@@ -203,6 +244,11 @@ fn stream_search(
     ];
     if case_insensitive {
         rg_args.push("--ignore-case");
+    } else {
+        rg_args.push("--case-sensitive");
+    }
+    if word {
+        rg_args.push("--word-regexp");
     }
     rg_args.extend(["-e", query]);
     let spawn = |program: &str, args: &[&str]| {
@@ -217,6 +263,9 @@ fn stream_search(
     let mut git_args: Vec<&str> = vec!["grep", "-n", "--column", "-I", "-F"];
     if case_insensitive {
         git_args.push("-i");
+    }
+    if word {
+        git_args.push("-w");
     }
     git_args.extend(["-e", query, "--"]);
     let (child, tool) = match spawn("rg", &rg_args) {
@@ -307,7 +356,7 @@ fn stream_search(
     }
 }
 
-fn spawn_find(root: PathBuf, query: String, holding: bool) -> FindJob {
+fn spawn_find(root: PathBuf, query: String, word: bool, holding: bool) -> FindJob {
     let (tx, rx) = channel();
     let child = Arc::new(Mutex::new(None));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -317,6 +366,7 @@ fn spawn_find(root: PathBuf, query: String, holding: bool) -> FindJob {
         let done = stream_search(
             &worker_root,
             &worker_query,
+            word,
             &worker_child,
             &worker_cancel,
             &tx,
@@ -329,6 +379,7 @@ fn spawn_find(root: PathBuf, query: String, holding: bool) -> FindJob {
         cancel,
         root,
         query,
+        word,
         holding: holding.then(Vec::new),
     }
 }
@@ -358,19 +409,43 @@ impl App {
     /// `:find <text>` / `:grep <text>`: the results view opens at once and
     /// fills as the search reads. A search already made in this repository
     /// shows its last results straight away while it runs again; they are
-    /// replaced only if something changed.
+    /// replaced only if something changed. `-w <word>` searches for the
+    /// whole word, case and all.
     pub fn find_in_files(&mut self, query: &str) {
         let query = query.trim();
+        let (word, query) = match query.strip_prefix("-w ") {
+            Some(rest) => (true, rest.trim()),
+            None => (false, query),
+        };
         if query.is_empty() {
-            self.set_error("Usage: :find <text>");
+            self.set_error("Usage: :find [-w] <text>");
             return;
         }
+        self.find_text(query, word, true);
+    }
+
+    /// Search for `query`. `remember` puts the search on screen now on the
+    /// list `Ctrl-o` goes back through.
+    fn find_text(&mut self, query: &str, word: bool, remember: bool) {
         let from_code_view = self.find_from_code_view();
         let root = self.vcs_info.root_path.clone();
+        let mut back = std::mem::take(&mut self.find.back);
+        let is_search = self.find.title.is_none() && !self.find.query.is_empty();
+        let same = self.find.query == query && self.find.word == word;
+        if remember && is_search && !same {
+            back.push(FindBack {
+                query: self.find.query.clone(),
+                word: self.find.word,
+                hit: self.find.hits.get(self.find.selected).cloned(),
+            });
+            if back.len() > FIND_BACK_LIMIT {
+                back.remove(0);
+            }
+        }
         let cached = self
             .find_cache
             .iter()
-            .position(|entry| entry.root == root && entry.query == query)
+            .position(|entry| entry.root == root && entry.query == query && entry.word == word)
             .map(|at| self.find_cache.remove(at));
         let (hits, tool, truncated) = match &cached {
             Some(entry) => (entry.hits.clone(), entry.tool, entry.truncated),
@@ -382,22 +457,39 @@ impl App {
         self.find = FindState {
             query: query.to_string(),
             hits,
-            selected: 0,
-            scroll_offset: 0,
             viewport_height: self.find.viewport_height,
             tool,
             truncated,
-            title: None,
-            note: None,
-            root: None,
             searching: true,
             from_code_view,
-            visited: false,
-            preview: None,
+            word,
+            back,
+            ..FindState::default()
         };
         let holding = !self.find.hits.is_empty();
-        self.find_job = Some(spawn_find(root, query.to_string(), holding));
+        self.find_job = Some(spawn_find(root, query.to_string(), word, holding));
         self.input_mode = InputMode::FindResults;
+    }
+
+    /// `Ctrl-o` in the results: the search this one was reached from, on
+    /// the hit that was selected there.
+    pub fn find_go_back(&mut self) {
+        let Some(previous) = self.find.back.pop() else {
+            self.set_message("No earlier search to go back to");
+            return;
+        };
+        self.find_text(&previous.query, previous.word, false);
+        if let Some(hit) = previous.hit
+            && let Some(at) = self.find.hits.iter().position(|h| *h == hit)
+        {
+            self.find.selected = at;
+        }
+    }
+
+    /// `*`: search the whole project for `word` as a whole word, from
+    /// wherever the keys are (the results, the review, the code view).
+    pub fn find_word(&mut self, word: &str) {
+        self.find_text(word, true, true);
     }
 
     /// Main-loop tick: take the hits a running search has read. Returns
@@ -473,13 +565,15 @@ impl App {
             .unwrap_or(0)
             .min(self.find.hits.len().saturating_sub(1));
 
-        self.find_cache
-            .retain(|entry| !(entry.root == job.root && entry.query == job.query));
+        self.find_cache.retain(|entry| {
+            !(entry.root == job.root && entry.query == job.query && entry.word == job.word)
+        });
         self.find_cache.insert(
             0,
             CachedFind {
                 root: job.root.clone(),
                 query: job.query.clone(),
+                word: job.word,
                 hits: self.find.hits.clone(),
                 tool: done.tool,
                 truncated: done.truncated,
@@ -500,7 +594,9 @@ impl App {
     /// colour the lines around it. Returns the hit and the first line
     /// (0-based) to show, the hit's line as near the middle as the file
     /// allows.
-    pub(crate) fn prepare_find_preview(&mut self, rows: usize) -> Option<(FindHit, usize)> {
+    /// Read the selected hit's file into the preview, unless it is there
+    /// already. Returns the hit.
+    fn load_find_preview(&mut self) -> Option<FindHit> {
         let count = self.find.hits.len();
         let hit = self
             .find
@@ -538,13 +634,34 @@ impl App {
             }
             self.find.preview = Some(preview);
         }
+        Some(hit)
+    }
+
+    pub(crate) fn prepare_find_preview(&mut self, rows: usize) -> Option<(FindHit, usize)> {
+        let hit = self.load_find_preview()?;
         let highlighter = self.theme.syntax_highlighter();
         let preview = self.find.preview.as_mut()?;
         let len = preview.lines.len();
         let target = (hit.line.saturating_sub(1) as usize).min(len.saturating_sub(1));
-        let top = target
-            .saturating_sub(rows / 2)
-            .min(len.saturating_sub(rows));
+        let top = match self.find.cursor.as_mut() {
+            // The cursor's line stays on screen, a few lines from the edge.
+            Some(cursor) => {
+                cursor.line = cursor.line.min(len.saturating_sub(1));
+                let margin = PREVIEW_SCROLL_MARGIN.min(rows.saturating_sub(1) / 2);
+                let mut top = cursor.top;
+                if cursor.line < top + margin {
+                    top = cursor.line.saturating_sub(margin);
+                }
+                if cursor.line + margin + 1 > top + rows {
+                    top = cursor.line + margin + 1 - rows;
+                }
+                cursor.top = top.min(len.saturating_sub(rows));
+                cursor.top
+            }
+            None => target
+                .saturating_sub(rows / 2)
+                .min(len.saturating_sub(rows)),
+        };
         let end = (top + rows).min(len);
         let covered =
             preview.colored_from <= top && preview.colored_from + preview.colored.len() >= end;
@@ -588,6 +705,8 @@ impl App {
             from_code_view: self.find_from_code_view(),
             visited: false,
             preview: None,
+            back: std::mem::take(&mut self.find.back),
+            ..FindState::default()
         };
         if self.find.hits.is_empty() {
             self.set_message(format!("No matches for \"{query}\""));
@@ -620,6 +739,7 @@ impl App {
             from_code_view: self.find_from_code_view(),
             visited: false,
             preview: None,
+            ..FindState::default()
         };
         self.input_mode = InputMode::FindResults;
     }
@@ -650,6 +770,204 @@ impl App {
         self.command_buffer = "find ".to_string();
     }
 
+    /// `Tab` / `l` in the list: the keys move a cursor in the preview,
+    /// starting on the hit.
+    pub fn find_focus_preview(&mut self) {
+        let Some(hit) = self.load_find_preview() else {
+            return;
+        };
+        let hit = &hit;
+        if self.find.cursor.is_none() {
+            let line = hit.line.saturating_sub(1) as usize;
+            self.find.cursor = Some(PreviewCursor {
+                line,
+                col: preview_column(hit),
+                top: line.saturating_sub(self.find.viewport_height / 2),
+            });
+        }
+        self.find.preview_focus = true;
+    }
+
+    /// `Tab` / `Esc` in the preview: back to the list, the cursor kept
+    /// until the selection moves.
+    pub fn find_focus_list(&mut self) {
+        self.find.preview_focus = false;
+    }
+
+    fn preview_lines(&self) -> &[String] {
+        self.find
+            .preview
+            .as_ref()
+            .map_or(&[][..], |preview| &preview.lines[..])
+    }
+
+    /// Move the preview's cursor `delta` lines, keeping its column.
+    pub fn find_preview_move(&mut self, delta: isize) {
+        let len = self.preview_lines().len();
+        if let Some(cursor) = self.find.cursor.as_mut() {
+            cursor.line = cursor
+                .line
+                .saturating_add_signed(delta)
+                .min(len.saturating_sub(1));
+        }
+    }
+
+    pub fn find_preview_to(&mut self, last: bool) {
+        let len = self.preview_lines().len();
+        if let Some(cursor) = self.find.cursor.as_mut() {
+            cursor.line = if last { len.saturating_sub(1) } else { 0 };
+        }
+    }
+
+    /// `w` / `l` and `b` / `h` in the preview: the next or previous word,
+    /// on the following lines when the line has no more.
+    pub fn find_preview_word(&mut self, forward: bool) {
+        let Some(cursor) = self.find.cursor else {
+            return;
+        };
+        let lines = self.preview_lines();
+        let mut line = cursor.line;
+        let mut col = Some(cursor.col);
+        // From the word the cursor is on, not from inside it.
+        if let Some(text) = lines.get(line)
+            && let Some(on) = identifiers(text)
+                .into_iter()
+                .find(|ident| ident.range.contains(&cursor.col))
+        {
+            col = Some(if forward {
+                on.range.end
+            } else {
+                on.range.start
+            });
+        }
+        for _ in 0..PREVIEW_WORD_SEARCH_LINES {
+            let Some(text) = lines.get(line) else { break };
+            let idents = identifiers(text);
+            let found = if forward {
+                idents
+                    .iter()
+                    .find(|ident| col.is_none_or(|col| ident.range.start >= col))
+            } else {
+                idents
+                    .iter()
+                    .rev()
+                    .find(|ident| col.is_none_or(|col| ident.range.start < col))
+            };
+            if let Some(ident) = found {
+                let start = ident.range.start;
+                if let Some(cursor) = self.find.cursor.as_mut() {
+                    cursor.line = line;
+                    cursor.col = start;
+                }
+                return;
+            }
+            col = None;
+            line = if forward {
+                line + 1
+            } else {
+                match line.checked_sub(1) {
+                    Some(up) => up,
+                    None => break,
+                }
+            };
+        }
+    }
+
+    /// Enter / `e` in the preview: open the cursor's line.
+    pub fn find_preview_open(&mut self, force_editor: bool) {
+        let (Some(cursor), Some(preview)) = (self.find.cursor, self.find.preview.as_ref()) else {
+            return;
+        };
+        let hit = FindHit {
+            path: preview.path.clone(),
+            line: u32::try_from(cursor.line + 1).unwrap_or(u32::MAX),
+            column: 1,
+            text: String::new(),
+        };
+        self.exit_find_results();
+        if force_editor {
+            self.find_open_in_editor(&hit);
+        } else {
+            self.find_visit(&hit, false);
+        }
+    }
+
+    /// `*` in the results: find the word under the preview's cursor, or
+    /// at the selected hit, everywhere.
+    pub fn find_word_in_results(&mut self) {
+        let word = if self.find.preview_focus {
+            self.find.cursor.and_then(|cursor| {
+                let line = self.preview_lines().get(cursor.line)?;
+                word_at(line, cursor.col)
+            })
+        } else {
+            self.find.hits.get(self.find.selected).and_then(|hit| {
+                let col = usize::try_from(hit.column.saturating_sub(1)).unwrap_or(0);
+                word_at(&hit.text, col)
+            })
+        };
+        match word {
+            Some(ident) => self.find_word(&ident.name),
+            None => self.set_message("No word there to find"),
+        }
+    }
+
+    /// `<leader>*` in the review or the code view: find a word of the
+    /// cursor line everywhere. The word clicked on, the line's only one,
+    /// or one picked from a prompt.
+    pub fn find_word_under_cursor(&mut self) {
+        let line = if self.input_mode == InputMode::CodeView {
+            self.code_view
+                .as_ref()
+                .and_then(|view| view.doc.as_ref())
+                .and_then(|doc| doc.lines.get(doc.cursor))
+                .cloned()
+        } else {
+            if let Some((side, char_offset)) = self.lsp_click_on_cursor_row()
+                && let Some(text) = self.content_for_side(self.diff_state.cursor_line, side)
+                && let Some(ident) = crate::lsp::symbol::identifier_at_char(text, char_offset)
+            {
+                self.find_word(&ident.name);
+                return;
+            }
+            self.content_for_side(self.diff_state.cursor_line, self.effective_cursor_side())
+                .map(str::to_string)
+        };
+        let Some(line) = line else {
+            self.set_message("Not on a line of code");
+            return;
+        };
+        let mut words: Vec<String> = candidates(&line)
+            .into_iter()
+            .map(|ident| ident.name)
+            .collect();
+        match words.len() {
+            0 => self.set_message("No word on this line to find"),
+            1 => self.find_word(&words[0]),
+            _ => {
+                words.truncate(super::lsp::PICK_KEYS.chars().count());
+                let options = super::lsp::PICK_KEYS
+                    .chars()
+                    .zip(&words)
+                    .map(|(key, word)| ChoiceOption {
+                        key,
+                        label: "",
+                        description: word.clone(),
+                    })
+                    .collect();
+                self.open_choice(ChoicePrompt {
+                    heading: " Find ",
+                    title: "Find which word everywhere?".to_string(),
+                    detail: vec![line.trim().chars().take(100).collect()],
+                    options,
+                    default: '1',
+                    then: ChoiceThen::FindWord(words),
+                    return_mode: self.input_mode,
+                });
+            }
+        }
+    }
+
     /// The mode the results view gives the keys back to.
     fn find_return_mode(&self) -> InputMode {
         if self.find.from_code_view && self.code_view.is_some() {
@@ -660,23 +978,28 @@ impl App {
     }
 
     pub fn exit_find_results(&mut self) {
+        self.find.preview_focus = false;
         self.input_mode = self.find_return_mode();
     }
 
     pub fn find_select_down(&mut self, n: usize) {
+        self.find.cursor = None;
         let last = self.find.hits.len().saturating_sub(1);
         self.find.selected = (self.find.selected + n.max(1)).min(last);
     }
 
     pub fn find_select_up(&mut self, n: usize) {
+        self.find.cursor = None;
         self.find.selected = self.find.selected.saturating_sub(n.max(1));
     }
 
     pub fn find_select_first(&mut self) {
+        self.find.cursor = None;
         self.find.selected = 0;
     }
 
     pub fn find_select_last(&mut self) {
+        self.find.cursor = None;
         self.find.selected = self.find.hits.len().saturating_sub(1);
     }
 
@@ -798,6 +1121,32 @@ impl App {
             label: hit.path.display().to_string(),
         });
     }
+}
+
+/// The byte column of `hit` in its line as the preview holds it (tabs
+/// expanded).
+fn preview_column(hit: &FindHit) -> usize {
+    let bytes = usize::try_from(hit.column.saturating_sub(1)).unwrap_or(usize::MAX);
+    hit.text
+        .get(..bytes)
+        .map_or(0, |before| super::code_view::clean_line(before).len())
+}
+
+/// The word `*` takes at byte `col` of `line`: the identifier there, else
+/// the next one on the line, else the last one before it.
+pub(crate) fn word_at(line: &str, col: usize) -> Option<Ident> {
+    let idents = identifiers(line);
+    if let Some(at) = idents
+        .iter()
+        .find(|ident| ident.range.contains(&col) || ident.range.end == col)
+    {
+        return Some(at.clone());
+    }
+    idents
+        .iter()
+        .find(|ident| ident.range.start > col)
+        .or_else(|| idents.last())
+        .cloned()
 }
 
 /// A hit's column counted in characters, which is what an editor wants;

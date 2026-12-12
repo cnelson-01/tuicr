@@ -10,7 +10,9 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
-use crate::app::{App, FIND_MAX_HITS, hit_char_column};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{App, FIND_MAX_HITS, hit_char_column, word_at};
 use crate::ui::code_view::{clip, pad_row};
 use crate::ui::styles;
 use crate::ui::text_utils::{SearchPattern, apply_search_highlight_pairs, truncate_str};
@@ -58,7 +60,7 @@ fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
         ))
         .borders(Borders::ALL)
         .style(styles::panel_style(theme))
-        .border_style(styles::border_style(theme, false));
+        .border_style(styles::border_style(theme, find.preview_focus));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let (Some((hit, top)), Some(preview)) = (prepared, find.preview.as_ref()) else {
@@ -81,8 +83,18 @@ fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     let gutter = number_width + 2;
     let text_width = width.saturating_sub(gutter);
     let hit_idx = hit.line.saturating_sub(1) as usize;
-    // Keep the hit in view: pan when it starts past two thirds of the width.
-    let hit_col = hit_char_column(&hit).saturating_sub(1) as usize;
+    let cursor = find.cursor;
+    // The word under the cursor, as a byte range of the cursor's line.
+    let cursor_word = cursor.and_then(|cursor| {
+        let line = preview.lines.get(cursor.line)?;
+        word_at(line, cursor.col).map(|ident| (cursor.line, ident.range))
+    });
+    // Keep the hit, or the cursor's word, in view: pan when it starts past
+    // two thirds of the width.
+    let hit_col = match &cursor_word {
+        Some((line, range)) => preview.lines[*line][..range.start].width(),
+        None => hit_char_column(&hit).saturating_sub(1) as usize,
+    };
     let skip = if hit_col > text_width * 2 / 3 {
         hit_col.saturating_sub(text_width / 3)
     } else {
@@ -97,7 +109,8 @@ fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     let lines: Vec<Line> = (top..end)
         .map(|idx| {
             let on_hit = idx == hit_idx;
-            let row_style = if on_hit {
+            let on_cursor = cursor.is_some_and(|cursor| cursor.line == idx);
+            let row_style = if on_cursor || (on_hit && cursor.is_none()) {
                 Style::default().bg(theme.cursor_line_bg)
             } else {
                 Style::default()
@@ -138,6 +151,17 @@ fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
                     &matched[..]
                 }
                 None => pairs,
+            };
+            let marked;
+            let pairs = match &cursor_word {
+                Some((line, range)) if *line == idx => {
+                    let word_style = Style::default()
+                        .fg(theme.cursor_color)
+                        .add_modifier(Modifier::REVERSED | Modifier::BOLD);
+                    marked = restyle_range(pairs, range.clone(), word_style);
+                    &marked[..]
+                }
+                _ => pairs,
             };
             let (code, used) = clip(pairs, skip, text_width);
             spans.extend(code.into_iter().map(|span| {
@@ -184,6 +208,34 @@ fn list_title(app: &App) -> String {
             find.tool
         ),
     }
+}
+
+/// `pairs` with the bytes in `range` (of their joined text) drawn in
+/// `style`.
+fn restyle_range(
+    pairs: &[(Style, String)],
+    range: std::ops::Range<usize>,
+    style: Style,
+) -> Vec<(Style, String)> {
+    let mut out = Vec::with_capacity(pairs.len() + 2);
+    let mut at = 0;
+    for (own, text) in pairs {
+        let (start, end) = (at, at + text.len());
+        at = end;
+        let cut_from = range.start.clamp(start, end) - start;
+        let cut_to = range.end.clamp(start, end) - start;
+        let pieces = [
+            (*own, &text[..cut_from]),
+            (style, &text[cut_from..cut_to]),
+            (*own, &text[cut_to..]),
+        ];
+        for (style, piece) in pieces {
+            if !piece.is_empty() {
+                out.push((style, piece.to_string()));
+            }
+        }
+    }
+    out
 }
 
 fn render_list(frame: &mut Frame, app: &mut App, area: Rect) {

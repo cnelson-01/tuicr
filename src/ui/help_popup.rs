@@ -609,6 +609,27 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                "  <leader>*  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Find a word of the cursor line in every file (whole word)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  Tab / l    ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Cursor in the preview: j/k lines, w/b or h/l words, \u{21b5} opens that line"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  * / ^o     ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Find the word at the hit or cursor everywhere / back to the search before"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  \u{21b5} / e     ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),

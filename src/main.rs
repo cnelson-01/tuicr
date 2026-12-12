@@ -908,6 +908,9 @@ fn main() -> anyhow::Result<()> {
                                     app.code_view_focus_dir(c)
                                 }
                                 crossterm::event::KeyCode::Char('p') => app.open_palette(),
+                                crossterm::event::KeyCode::Char('*') => {
+                                    app.find_word_under_cursor()
+                                }
                                 crossterm::event::KeyCode::Char('F') => app.reopen_find_results(),
                                 crossterm::event::KeyCode::Char('m') => app.find_step(true),
                                 crossterm::event::KeyCode::Char('M') => app.find_step(false),
@@ -1001,6 +1004,12 @@ fn main() -> anyhow::Result<()> {
                             // results back, or prompts for a search.
                             crossterm::event::KeyCode::Char('F') => {
                                 app.reopen_find_results();
+                                continue;
+                            }
+                            // `<leader>*` finds a word of the cursor line
+                            // in every file.
+                            crossterm::event::KeyCode::Char('*') => {
+                                app.find_word_under_cursor();
                                 continue;
                             }
                             // `<leader>m` / `<leader>M` step through them.
