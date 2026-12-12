@@ -693,7 +693,8 @@ preview follows the selection as you move. `:def` / `:usages` lists show the sam
 | `j` / `k`, `g` / `G`, `Ctrl-d` / `Ctrl-u` | Move the selection |
 | `Enter` | From the code view: open the hit there. From the review: jump to the hit when its file is in the loaded diff, otherwise open the editor there (embedded, or `$EDITOR`) |
 | `e` | Open the editor at the hit regardless |
-| `/` | Start a new search |
+| `/` or `<leader>F` | Start a new search |
+| `<leader>m` / `<leader>M` | Open the next / previous hit, as from anywhere else |
 | `Esc` / `q` | Back to the diff or the code view; `<leader>F` or `:find` brings the results back, on the hit last opened |
 
 **Stepping through the hits.** `<leader>m` and `<leader>M` (or `:cnext` / `:cprev`) go to the

@@ -404,7 +404,7 @@ pub fn map_key_to_action_with_q_quits(
         InputMode::BranchPicker => map_branch_picker_mode(key),
         InputMode::RepoPicker => map_repo_picker_mode(key),
         InputMode::StashPicker => map_stash_picker_mode(key),
-        InputMode::FindResults => map_find_results_mode(key),
+        InputMode::FindResults => map_find_results_mode(key, leader_key),
         InputMode::Palette => map_palette_mode(key),
         InputMode::Console => map_console_mode(key),
         InputMode::RebaseEditor => map_rebase_editor_mode(key),
@@ -727,8 +727,10 @@ fn map_submit_confirm_mode(key: KeyEvent) -> Action {
 
 /// Find-in-files results: `j` / `k` move, Enter opens (diff or editor),
 /// `e` forces the editor, `/` starts a new search.
-fn map_find_results_mode(key: KeyEvent) -> Action {
+fn map_find_results_mode(key: KeyEvent, leader_key: char) -> Action {
     match (key.code, key.modifiers) {
+        // `<leader>F` starts a new search, `<leader>m` / `M` step.
+        _ if is_leader_key(key, leader_key) => Action::PendingLeaderCommand,
         (KeyCode::Esc, KeyModifiers::NONE) | (KeyCode::Char('q'), KeyModifiers::NONE) => {
             Action::ExitMode
         }
@@ -1659,7 +1661,7 @@ mod tests {
         assert_eq!(map_branch_picker_mode(ctrl_l), Action::None);
         assert_eq!(map_repo_picker_mode(ctrl_l), Action::None);
         assert_eq!(map_stash_picker_mode(ctrl_l), Action::None);
-        assert_eq!(map_find_results_mode(ctrl_l), Action::None);
+        assert_eq!(map_find_results_mode(ctrl_l, ';'), Action::None);
         assert_eq!(map_merge_conflict_mode(ctrl_l), Action::None);
         assert_eq!(map_palette_mode(ctrl_l), Action::None);
         assert_eq!(map_console_mode(ctrl_l), Action::None);
@@ -1774,6 +1776,18 @@ mod tests {
             DEFAULT_LEADER_KEY,
         );
         assert_eq!(action, Action::PendingLeaderCommand);
+    }
+
+    #[test]
+    fn should_open_the_leader_in_the_find_results() {
+        assert_eq!(
+            map_key_to_action(key(KeyCode::Char(';')), InputMode::FindResults, ';'),
+            Action::PendingLeaderCommand
+        );
+        assert_eq!(
+            map_key_to_action(key(KeyCode::Char('/')), InputMode::FindResults, ';'),
+            Action::BeginTargetFilter
+        );
     }
 
     #[test]

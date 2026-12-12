@@ -880,6 +880,19 @@ fn main() -> anyhow::Result<()> {
                             }
                             continue;
                         }
+                        // The results list: a new search, stepping, the
+                        // palette. Its panes are not the review's, so the
+                        // rest are dropped.
+                        if app.input_mode == InputMode::FindResults {
+                            match key.code {
+                                crossterm::event::KeyCode::Char('F') => app.start_find_prompt(),
+                                crossterm::event::KeyCode::Char('m') => app.find_step(true),
+                                crossterm::event::KeyCode::Char('M') => app.find_step(false),
+                                crossterm::event::KeyCode::Char('p') => app.open_palette(),
+                                _ => {}
+                            }
+                            continue;
+                        }
                         // The code view keeps the leader keys that move
                         // between panes and the one that leaves it; the
                         // review's other leader keys act on panes that are

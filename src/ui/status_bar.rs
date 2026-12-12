@@ -684,7 +684,7 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
             hint("j/k move"),
             hint("\u{21b5} open"),
             hint("e editor"),
-            hint("/ new search"),
+            hint("/ or ;F new search"),
             hint(";m ;M step"),
             pinned("esc close"),
         ],
