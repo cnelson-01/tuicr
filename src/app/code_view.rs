@@ -39,7 +39,7 @@ const HIGHLIGHT_TICK_LINES: usize = 800;
 const HIGHLIGHT_FRAME_LINES: usize = 1200;
 /// Files past these sizes are shown without syntax colours.
 const HIGHLIGHT_MAX_LINES: usize = 200_000;
-const HIGHLIGHT_MAX_LINE_BYTES: usize = 3000;
+pub(crate) const HIGHLIGHT_MAX_LINE_BYTES: usize = 3000;
 /// How long the history cursor rests on a row before that revision is shown.
 const PREVIEW_DELAY: Duration = Duration::from_millis(120);
 const JUMP_LIMIT: usize = 100;
@@ -139,7 +139,7 @@ pub struct CodeDoc {
     first_mark_pending: bool,
 }
 
-fn clean_line(line: &str) -> String {
+pub(crate) fn clean_line(line: &str) -> String {
     if !line.contains(|c: char| c.is_control()) {
         return line.to_string();
     }

@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use super::{App, InputMode};
 use crate::editor::EditorTarget;
 use crate::model::LineSide;
+use crate::syntax::HighlightedSpans;
+use crate::vcs::git::file_view::{self, FileContent};
 
 /// Hits beyond this are dropped and the view says so.
 pub const FIND_MAX_HITS: usize = 2000;
@@ -64,7 +66,30 @@ pub struct FindState {
     pub from_code_view: bool,
     /// The selected hit has been opened, so stepping moves past it.
     pub visited: bool,
+    /// The selected hit's file, for the preview beside the list.
+    pub preview: Option<FindPreview>,
 }
+
+/// What the results view shows of the selected hit's file: the working
+/// tree's copy (what was searched), read when the selection moves to
+/// another file, and coloured only around the rows on screen.
+#[derive(Debug, Default)]
+pub struct FindPreview {
+    /// The hit's path, and the directory it is relative to.
+    pub path: PathBuf,
+    pub root: PathBuf,
+    /// Lines with tabs expanded, as the code view shows them.
+    pub lines: Vec<String>,
+    /// Why there is nothing to show (binary, too large, gone).
+    pub problem: Option<String>,
+    /// Syntax colours for lines `colored_from..colored_from + colored.len()`.
+    pub colored_from: usize,
+    pub colored: Vec<Option<HighlightedSpans>>,
+}
+
+/// Lines coloured above the preview's window so that a comment or string
+/// opened above it is coloured as one.
+const PREVIEW_WARMUP_LINES: usize = 200;
 
 /// Hits that are not a text search, listed in the find results view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,6 +393,7 @@ impl App {
             searching: true,
             from_code_view,
             visited: false,
+            preview: None,
         };
         let holding = !self.find.hits.is_empty();
         self.find_job = Some(spawn_find(root, query.to_string(), holding));
@@ -469,6 +495,79 @@ impl App {
         }
     }
 
+    /// Make the preview ready for the selected hit with `rows` rows on
+    /// screen: read its file when the selection has moved to another one,
+    /// colour the lines around it. Returns the hit and the first line
+    /// (0-based) to show, the hit's line as near the middle as the file
+    /// allows.
+    pub(crate) fn prepare_find_preview(&mut self, rows: usize) -> Option<(FindHit, usize)> {
+        let count = self.find.hits.len();
+        let hit = self
+            .find
+            .hits
+            .get(self.find.selected.min(count.checked_sub(1)?))?
+            .clone();
+        let root = self
+            .find
+            .root
+            .clone()
+            .unwrap_or_else(|| self.vcs_info.root_path.clone());
+        let stale = self
+            .find
+            .preview
+            .as_ref()
+            .is_none_or(|p| p.path != hit.path || p.root != root);
+        if stale {
+            let mut preview = FindPreview {
+                path: hit.path.clone(),
+                root: root.clone(),
+                ..FindPreview::default()
+            };
+            match file_view::read_file(&root, &hit.path, None) {
+                Ok(FileContent::Text(text)) => {
+                    preview.lines = text.lines().map(super::code_view::clean_line).collect();
+                }
+                Ok(FileContent::Binary) => preview.problem = Some("Binary file".to_string()),
+                Ok(FileContent::TooLarge(bytes)) => {
+                    preview.problem = Some(format!(
+                        "Too large to preview ({:.1} MB)",
+                        bytes as f64 / (1024.0 * 1024.0)
+                    ));
+                }
+                Err(e) => preview.problem = Some(e.to_string().trim().to_string()),
+            }
+            self.find.preview = Some(preview);
+        }
+        let highlighter = self.theme.syntax_highlighter();
+        let preview = self.find.preview.as_mut()?;
+        let len = preview.lines.len();
+        let target = (hit.line.saturating_sub(1) as usize).min(len.saturating_sub(1));
+        let top = target
+            .saturating_sub(rows / 2)
+            .min(len.saturating_sub(rows));
+        let end = (top + rows).min(len);
+        let covered =
+            preview.colored_from <= top && preview.colored_from + preview.colored.len() >= end;
+        if !covered && len > 0 {
+            let from = top.saturating_sub(PREVIEW_WARMUP_LINES);
+            // A screen more below, so moving down the same file stays cheap.
+            let to = (end + rows).min(len);
+            let window = &preview.lines[from..to];
+            let plain = window
+                .iter()
+                .any(|line| line.len() > super::code_view::HIGHLIGHT_MAX_LINE_BYTES);
+            preview.colored = if plain {
+                vec![None; window.len()]
+            } else {
+                highlighter
+                    .highlight_file_lines(&hit.path, window)
+                    .unwrap_or_else(|| vec![None; window.len()])
+            };
+            preview.colored_from = from;
+        }
+        Some((hit, top))
+    }
+
     /// Show `hits` for `query`; with none, just say so and stay put.
     pub fn open_find_results(&mut self, query: &str, mut hits: Vec<FindHit>, tool: &'static str) {
         let truncated = hits.len() > FIND_MAX_HITS;
@@ -488,6 +587,7 @@ impl App {
             searching: false,
             from_code_view: self.find_from_code_view(),
             visited: false,
+            preview: None,
         };
         if self.find.hits.is_empty() {
             self.set_message(format!("No matches for \"{query}\""));
@@ -519,6 +619,7 @@ impl App {
             searching: false,
             from_code_view: self.find_from_code_view(),
             visited: false,
+            preview: None,
         };
         self.input_mode = InputMode::FindResults;
     }
@@ -702,7 +803,7 @@ impl App {
 /// A hit's column counted in characters, which is what an editor wants;
 /// the hit carries bytes. Falls back to the byte count when the line text
 /// does not reach that far (it is clipped, or could not be read).
-fn hit_char_column(hit: &FindHit) -> u32 {
+pub(crate) fn hit_char_column(hit: &FindHit) -> u32 {
     let bytes = usize::try_from(hit.column.saturating_sub(1)).unwrap_or(usize::MAX);
     match hit.text.get(..bytes) {
         Some(before) => u32::try_from(before.chars().count())

@@ -683,8 +683,10 @@ places the cursor, opens a file or picks a revision.
 `rg`, falling back to `git grep` when ripgrep is not installed. The text is matched
 literally, case-insensitively unless it contains an uppercase letter. The results open at
 once and fill in as the search reads; it runs in the background, and a new search stops the
-one before. Once it finishes, the hits are sorted by file and line. Hits replace the diff,
-or the code view when the search was started from there:
+one before. Once it finishes, the hits are sorted by file and line. The results take the
+whole main area: the list on the left and, in a window at least 110 columns wide, the
+selected hit's file on the right, centred on its line with the match highlighted. The
+preview follows the selection as you move. `:def` / `:usages` lists show the same preview.
 
 | Key | Action |
 |-----|--------|

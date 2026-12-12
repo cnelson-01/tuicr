@@ -579,4 +579,4 @@ You can reference comments by number (e.g., "Regarding comment #2...").
     ├── log_pane.rs      # Persistent log pane renderer (graph above the diff)
     ├── branch_picker.rs # Branch picker modal (filter-as-you-type, tracking state)
     ├── stash_picker.rs  # Stash picker modal (pop / apply / drop)
-    ├── find_results.rs  # Find-in-files results view (replaces the diff)
+    ├── find_results.rs  # Find-in-files results view over the whole main area: the list, and beside it (`PREVIEW_MIN_WIDTH`) the selected hit's file from `App::prepare_find_preview` (read per file, coloured only around the window)

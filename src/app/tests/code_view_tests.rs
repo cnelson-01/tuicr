@@ -1199,3 +1199,34 @@ fn a_search_with_no_hits_goes_back_and_says_so() {
     assert_eq!(app.input_mode, InputMode::CodeView);
     assert_eq!(message(&app), "No matches for \"nothing-matches-this\"");
 }
+
+#[test]
+fn the_results_show_the_selected_hit_in_its_file_beside_the_list() {
+    let fx = Fixture::new();
+    let mut app = fx.app_with_an_edit();
+    find(&mut app, "th");
+    wait_for_find(&mut app);
+
+    // a wide window: the list, and the first hit's file around its line
+    let rows = screen(&mut app, 140, 20);
+    row_with(&rows, "docs/guide.md:3 ");
+    row_with(&rows, " 3 third");
+    row_with(&rows, "\u{25b8} docs/guide.md:3:");
+    row_with(&rows, " 2 second");
+    row_with(&rows, " 5 fifth");
+
+    // moving the selection moves the preview, into the next file too
+    app.find_select_last();
+    let rows = screen(&mut app, 140, 20);
+    row_with(&rows, "src/lib.rs:3 ");
+    row_with(&rows, " 2 TWO");
+    row_with(&rows, " 4 FOUR");
+
+    // too narrow for both: the list alone
+    let rows = screen(&mut app, 100, 20);
+    assert!(
+        !rows.iter().any(|row| row.contains(" 2 TWO")),
+        "no preview in:\n{}",
+        rows.join("\n")
+    );
+}

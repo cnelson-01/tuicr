@@ -1,20 +1,160 @@
 //! Find-in-files results, rendered in place of the diff: one row per hit
-//! (`path:line:col  text`), the selected row highlighted.
+//! (`path:line:col  text`), the selected row highlighted, and beside the
+//! list, when there is room, the selected hit's file around its line.
 
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Alignment, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
 
-use crate::app::{App, FIND_MAX_HITS};
+use crate::app::{App, FIND_MAX_HITS, hit_char_column};
+use crate::ui::code_view::{clip, pad_row};
 use crate::ui::styles;
-use crate::ui::text_utils::truncate_str;
+use crate::ui::text_utils::{SearchPattern, apply_search_highlight_pairs, truncate_str};
+
+/// Narrower than this, the list has the whole width and there is no preview.
+const PREVIEW_MIN_WIDTH: u16 = 110;
 
 pub(super) fn render_find_results(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.width < PREVIEW_MIN_WIDTH {
+        render_list(frame, app, area);
+        return;
+    }
+    // Two fifths, or up to three when the list's title needs it.
+    let title = u16::try_from(list_title(app).chars().count() + 2).unwrap_or(u16::MAX);
+    let list_width = (area.width * 2 / 5)
+        .max(48)
+        .max(title.min(area.width * 3 / 5));
+    let list = Rect::new(area.x, area.y, list_width, area.height);
+    let preview = Rect::new(
+        area.x + list_width,
+        area.y,
+        area.width - list_width,
+        area.height,
+    );
+    render_list(frame, app, list);
+    render_preview(frame, app, preview);
+}
+
+/// The selected hit's file around its line: the hit's line marked, the
+/// searched text highlighted, scrolled sideways when the hit is past the
+/// right edge.
+fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
+    let rows = usize::from(area.height.saturating_sub(2));
+    let prepared = app.prepare_find_preview(rows);
     let theme = &app.theme;
+    let find = &app.find;
+    let title = match &prepared {
+        Some((hit, _)) => format!(" {}:{} ", hit.path.display(), hit.line),
+        None => " Preview ".to_string(),
+    };
+    let block = Block::default()
+        .title(truncate_str(
+            &title,
+            usize::from(area.width.saturating_sub(2)),
+        ))
+        .borders(Borders::ALL)
+        .style(styles::panel_style(theme))
+        .border_style(styles::border_style(theme, false));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let (Some((hit, top)), Some(preview)) = (prepared, find.preview.as_ref()) else {
+        return;
+    };
+    if let Some(problem) = &preview.problem {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::default(),
+                Line::from(Span::styled(problem.clone(), styles::dim_style(theme))),
+            ])
+            .alignment(Alignment::Center),
+            inner,
+        );
+        return;
+    }
+
+    let width = usize::from(inner.width);
+    let number_width = preview.lines.len().max(100).to_string().len();
+    let gutter = number_width + 2;
+    let text_width = width.saturating_sub(gutter);
+    let hit_idx = hit.line.saturating_sub(1) as usize;
+    // Keep the hit in view: pan when it starts past two thirds of the width.
+    let hit_col = hit_char_column(&hit).saturating_sub(1) as usize;
+    let skip = if hit_col > text_width * 2 / 3 {
+        hit_col.saturating_sub(text_width / 3)
+    } else {
+        0
+    };
+    let pattern = (find.title.is_none() && !find.query.is_empty())
+        .then(|| SearchPattern::new(&regex::escape(&find.query)).ok())
+        .flatten();
+    let search_style = styles::search_match_style(theme);
+
+    let end = (top + rows).min(preview.lines.len());
+    let lines: Vec<Line> = (top..end)
+        .map(|idx| {
+            let on_hit = idx == hit_idx;
+            let row_style = if on_hit {
+                Style::default().bg(theme.cursor_line_bg)
+            } else {
+                Style::default()
+            };
+            let number_style = if on_hit {
+                row_style.fg(theme.fg_primary).add_modifier(Modifier::BOLD)
+            } else {
+                row_style.fg(theme.fg_dim)
+            };
+            let mut spans = vec![
+                Span::styled(
+                    if on_hit { "\u{258e}" } else { " " },
+                    row_style.fg(theme.cursor_color),
+                ),
+                Span::styled(format!("{:>number_width$} ", idx + 1), number_style),
+            ];
+            let plain;
+            let pairs: &[(Style, String)] = match idx
+                .checked_sub(preview.colored_from)
+                .and_then(|at| preview.colored.get(at))
+            {
+                Some(Some(spans)) => spans,
+                _ => {
+                    plain = vec![(
+                        Style::default().fg(theme.fg_primary),
+                        preview.lines[idx].clone(),
+                    )];
+                    &plain
+                }
+            };
+            let matched;
+            let pairs = match pattern
+                .as_ref()
+                .and_then(|pattern| apply_search_highlight_pairs(pairs, pattern, search_style))
+            {
+                Some(with_matches) => {
+                    matched = with_matches;
+                    &matched[..]
+                }
+                None => pairs,
+            };
+            let (code, used) = clip(pairs, skip, text_width);
+            spans.extend(code.into_iter().map(|span| {
+                let style = match span.style.bg {
+                    Some(_) => span.style,
+                    None => span.style.patch(row_style),
+                };
+                Span::styled(span.content, style)
+            }));
+            pad_row(spans, gutter + used, width, row_style)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The list's header: what was searched for, or what the list is.
+fn list_title(app: &App) -> String {
     let find = &app.find;
     let count = find.hits.len();
     let cap = if find.truncated {
@@ -22,7 +162,7 @@ pub(super) fn render_find_results(frame: &mut Frame, app: &mut App, area: Rect) 
     } else {
         String::new()
     };
-    let title = match &find.title {
+    match &find.title {
         // Not a search: the list names itself.
         Some(title) => {
             let note = find
@@ -43,7 +183,14 @@ pub(super) fn render_find_results(frame: &mut Frame, app: &mut App, area: Rect) 
             if count == 1 { "" } else { "s" },
             find.tool
         ),
-    };
+    }
+}
+
+fn render_list(frame: &mut Frame, app: &mut App, area: Rect) {
+    let title = list_title(app);
+    let theme = &app.theme;
+    let find = &app.find;
+    let count = find.hits.len();
     let block = Block::default()
         .title(title)
         .borders(Borders::ALL)

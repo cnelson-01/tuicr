@@ -131,9 +131,13 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         .split(frame.area());
 
     status_bar::render_header(frame, app, chunks[0]);
-    if app.code_view_active() && app.input_mode == InputMode::FindResults {
-        // Results asked for from the code view take its place until a hit
-        // is opened or the list is closed.
+    if app.input_mode == InputMode::FindResults {
+        // The results, and the selected hit's file beside them, take the
+        // whole main area (the review's panes or the code view) until a
+        // hit is opened or the list is closed.
+        app.file_list_area = None;
+        app.comment_navigator_area = None;
+        app.comment_navigator_inner_area = None;
         find_results::render_find_results(frame, app, chunks[1]);
     } else if app.code_view_active() {
         // The code view stands in for the review's panes until it is left.
@@ -210,7 +214,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 }
 
 fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
-    let full_width_view = matches!(app.input_mode, InputMode::Summary | InputMode::FindResults);
+    let full_width_view = app.input_mode == InputMode::Summary;
     let content_area = if !full_width_view && app.log_pane_active() {
         // The persistent log pane replaces the inline selector while it is
         // open; its height is user-set but always leaves the diff some room.
@@ -301,8 +305,6 @@ fn render_content_view(frame: &mut Frame, app: &mut App, area: Rect) {
     app.diff_area = Some(area);
     if app.input_mode == InputMode::Summary {
         summary_popup::render_summary(frame, app, area);
-    } else if app.input_mode == InputMode::FindResults {
-        find_results::render_find_results(frame, app, area);
     } else {
         render_diff_view(frame, app, area);
     }

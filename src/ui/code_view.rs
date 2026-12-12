@@ -30,7 +30,11 @@ const BLAME_WIDTH: usize = 10 + 1 + BLAME_AUTHOR_WIDTH;
 const BLAME_MIN_PANE_WIDTH: usize = 64;
 
 /// Cut styled text to the columns `[skip, skip + width)`.
-fn clip(pairs: &[(Style, String)], skip: usize, width: usize) -> (Vec<Span<'static>>, usize) {
+pub(super) fn clip(
+    pairs: &[(Style, String)],
+    skip: usize,
+    width: usize,
+) -> (Vec<Span<'static>>, usize) {
     let end = skip + width;
     let mut out = Vec::new();
     let mut col = 0_usize;
@@ -90,7 +94,7 @@ fn fit(text: &str, width: usize) -> String {
 
 /// Pad a row of spans to `width` columns in `style`, so a row's background
 /// reaches the pane's edge.
-fn pad_row(
+pub(super) fn pad_row(
     mut spans: Vec<Span<'static>>,
     used: usize,
     width: usize,
