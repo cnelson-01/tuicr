@@ -253,6 +253,8 @@ pub const ENTRIES: &[Entry] = &[
     e(Code, "Code view", "] / [", "Next / previous changed block", Keys("]")),
     e(Code, "Code view", "} / {", "Next / previous file of the review", Keys("}")),
     e(Code, "Code view", "/", "Search the file (n / N repeat)", Keys("/")),
+    e(Code, "Code view", "<leader>F", "Find in files: hits open here, n / N go through the file", Keys("<leader>F")),
+    e(Code, "Code view", "<leader>m / <leader>M", "Next / previous find-in-files match, in any file", Keys("<leader>m")),
     e(Code, "Code view", "e", "Open the file in the editor at this line", Keys("e")),
     e(Code, "Code view", "Tab", "Next pane: tree, file, history", Keys("<Tab>")),
     e(Log, "Commit", "y", "Copy the commit hash", Keys("y")),
@@ -319,7 +321,11 @@ pub const ENTRIES: &[Entry] = &[
     e(Repos, "Repos", "Ctrl-f", "Fetch all recent repositories", Cmd("repos")),
     e(Global, "Help", ":console", "Git console: the commands tuicr ran", Cmd("console")),
     // ── Search ───────────────────────────────────────────────────────────
-    e(Global, "Find", "<leader>F", "Find in files (from any pane)", Keys("<leader>F")),
+    e(Global, "Find", "<leader>F", "Find in files: the last results, or a new search", Keys("<leader>F")),
+    e(Global, "Find", ":find TEXT", "Find in files (results fill in as the search reads)", Prompt("find ")),
+    e(Global, "Find", "<leader>m", "Next find-in-files match, in whichever file", Keys("<leader>m")),
+    e(Global, "Find", "<leader>M", "Previous find-in-files match, in whichever file", Keys("<leader>M")),
+    e(Global, "Find", ":cnext / :cprev", "Next / previous find-in-files match", Cmd("cnext")),
     // ── Code intelligence (C/C++, through clangd) ────────────────────────
     e(Diff, "Code", "<leader>d", "Go to the definition of a symbol on the line (C/C++)", Keys("<leader>d")),
     e(Diff, "Code", "<leader>u", "Find usages of a symbol on the line (C/C++)", Keys("<leader>u")),

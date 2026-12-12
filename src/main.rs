@@ -565,6 +565,7 @@ fn main() -> anyhow::Result<()> {
         needs_redraw |= app.poll_fetch_all();
         needs_redraw |= app.poll_status_probe();
         needs_redraw |= app.poll_lsp();
+        needs_redraw |= app.poll_find();
         needs_redraw |= pr_pending;
 
         // The screen is this thread's again. Anything the indicator
@@ -894,6 +895,9 @@ fn main() -> anyhow::Result<()> {
                                     app.code_view_focus_dir(c)
                                 }
                                 crossterm::event::KeyCode::Char('p') => app.open_palette(),
+                                crossterm::event::KeyCode::Char('F') => app.reopen_find_results(),
+                                crossterm::event::KeyCode::Char('m') => app.find_step(true),
+                                crossterm::event::KeyCode::Char('M') => app.find_step(false),
                                 _ => {}
                             }
                             continue;
@@ -980,9 +984,19 @@ fn main() -> anyhow::Result<()> {
                                 app.open_repo_picker();
                                 continue;
                             }
-                            // `<leader>F` prompts a find-in-files search.
+                            // `<leader>F` brings the last find-in-files
+                            // results back, or prompts for a search.
                             crossterm::event::KeyCode::Char('F') => {
-                                app.start_find_prompt();
+                                app.reopen_find_results();
+                                continue;
+                            }
+                            // `<leader>m` / `<leader>M` step through them.
+                            crossterm::event::KeyCode::Char('m') => {
+                                app.find_step(true);
+                                continue;
+                            }
+                            crossterm::event::KeyCode::Char('M') => {
+                                app.find_step(false);
                                 continue;
                             }
                             // `<leader>a` toggles the blame (annotate) gutter;

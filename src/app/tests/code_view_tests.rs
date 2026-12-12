@@ -8,7 +8,10 @@ use std::process::Command;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::*;
-use crate::handler::{handle_code_view_action, handle_command_action, handle_search_action};
+use crate::handler::{
+    handle_code_view_action, handle_command_action, handle_find_results_action,
+    handle_search_action,
+};
 use crate::input::keybindings::map_code_view_mode;
 use crate::input::{Action, CodeKey};
 use crate::model::LineSide;
@@ -1029,4 +1032,170 @@ fn the_jump_keys_have_spellings_every_terminal_can_send() {
         key(KeyCode::Char(';'), KeyModifiers::NONE),
         Action::PendingLeaderCommand
     );
+}
+
+// ── Find in files ────────────────────────────────────────────────────────
+
+/// Let the search worker finish and its hits land.
+fn wait_for_find(app: &mut App) {
+    let started = std::time::Instant::now();
+    while app.find_job.is_some() {
+        app.poll_find();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the search did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// `:find <query>` typed in whatever mode the app is in.
+fn find(app: &mut App, query: &str) {
+    app.enter_command_mode();
+    app.command_buffer = format!("find {query}");
+    handle_command_action(app, Action::SubmitInput);
+}
+
+fn hits(app: &App) -> Vec<(String, u32)> {
+    app.find
+        .hits
+        .iter()
+        .map(|hit| (hit.path.display().to_string(), hit.line))
+        .collect()
+}
+
+#[test]
+fn find_from_the_code_view_opens_hits_there_and_steps_across_files() {
+    let fx = Fixture::new();
+    let mut app = fx.app_with_an_edit();
+    open(&mut app);
+
+    // when a search starts from the code view
+    find(&mut app, "th");
+    assert_eq!(app.input_mode, InputMode::FindResults);
+    assert!(
+        app.code_view_active(),
+        "the code view stays behind the list"
+    );
+    wait_for_find(&mut app);
+
+    // then the hits are sorted by file and line, and drawn over the view
+    assert_eq!(
+        hits(&app),
+        vec![
+            (GUIDE.to_string(), 3),
+            (GUIDE.to_string(), 4),
+            (GUIDE.to_string(), 5),
+            (LIB.to_string(), 3),
+        ]
+    );
+    let rows = screen(&mut app, 120, 30);
+    row_with(&rows, "Find \u{00b7} \"th\" \u{00b7} 4 hits");
+
+    // Enter opens the hit in the code view, with the text as its search
+    handle_find_results_action(&mut app, Action::SubmitInput);
+    app.code_view_settle();
+    assert_eq!(app.input_mode, InputMode::CodeView);
+    assert_eq!(doc(&app).path, PathBuf::from(GUIDE));
+    assert_eq!(cursor_line(&app), (3, "third".to_string()));
+    handle_code_view_action(&mut app, Action::NextChange);
+    assert_eq!(
+        cursor_line(&app),
+        (4, "fourth".to_string()),
+        "n goes to the next match"
+    );
+
+    // and stepping moves through the hits, into the next file
+    app.find_step(true);
+    app.find_step(true);
+    assert_eq!(cursor_line(&app).0, 5);
+    app.find_step(true);
+    app.code_view_settle();
+    assert_eq!(doc(&app).path, PathBuf::from(LIB));
+    assert_eq!(cursor_line(&app), (3, "three".to_string()));
+    assert_eq!(message(&app), "Match 4/4 \u{00b7} src/lib.rs:3");
+    app.find_step(true);
+    assert_eq!(doc(&app).path, PathBuf::from(GUIDE));
+    assert!(message(&app).contains("wrapped to the first"));
+
+    // Ctrl-o goes back through the hits visited
+    handle_code_view_action(&mut app, Action::CodeView(CodeKey::Back));
+    assert_eq!(doc(&app).path, PathBuf::from(LIB));
+
+    // <leader>F brings the list back on the hit last opened, and Esc
+    // returns to the code view
+    app.reopen_find_results();
+    assert_eq!(app.input_mode, InputMode::FindResults);
+    assert_eq!(app.find.selected, 0);
+    handle_find_results_action(&mut app, Action::ExitMode);
+    assert_eq!(app.input_mode, InputMode::CodeView);
+}
+
+#[test]
+fn stepping_from_the_review_opens_files_it_does_not_have_in_the_code_view() {
+    // given a review of src/lib.rs only, and hits in two files
+    let fx = Fixture::new();
+    let mut app = fx.app_with_an_edit();
+    find(&mut app, "fi");
+    wait_for_find(&mut app);
+    assert_eq!(
+        hits(&app),
+        vec![(GUIDE.to_string(), 5), (LIB.to_string(), 5)]
+    );
+    handle_find_results_action(&mut app, Action::ExitMode);
+    assert_eq!(app.input_mode, InputMode::Normal);
+
+    // when stepping: the guide is not in the review, so the code view opens
+    app.find_step(true);
+    assert_eq!(app.input_mode, InputMode::CodeView);
+    app.code_view_settle();
+    assert_eq!(doc(&app).path, PathBuf::from(GUIDE));
+    assert_eq!(cursor_line(&app), (5, "fifth".to_string()));
+    assert_eq!(app.take_pending_editor_target(), None, "no editor per step");
+
+    // and the next step stays in it
+    app.find_step(true);
+    app.code_view_settle();
+    assert_eq!(doc(&app).path, PathBuf::from(LIB));
+    assert_eq!(cursor_line(&app), (5, "five".to_string()));
+}
+
+#[test]
+fn a_repeated_search_shows_the_last_results_at_once_and_updates_them() {
+    let fx = Fixture::new();
+    let mut app = fx.app_with_an_edit();
+    find(&mut app, "five");
+    wait_for_find(&mut app);
+    assert_eq!(hits(&app), vec![(LIB.to_string(), 5)]);
+    handle_find_results_action(&mut app, Action::ExitMode);
+
+    // when a file changes and the same search runs again
+    fx.write(GUIDE, "guide\nfive here\n");
+    find(&mut app, "five");
+
+    // then the kept results are on screen before the search has read
+    // anything, and the search is still running behind them
+    assert_eq!(hits(&app), vec![(LIB.to_string(), 5)]);
+    assert!(app.find.searching);
+
+    // and they are replaced once it finishes
+    wait_for_find(&mut app);
+    assert_eq!(
+        hits(&app),
+        vec![(GUIDE.to_string(), 2), (LIB.to_string(), 5)]
+    );
+    assert!(!app.find.searching);
+    assert!(message(&app).starts_with("Results updated"));
+}
+
+#[test]
+fn a_search_with_no_hits_goes_back_and_says_so() {
+    let fx = Fixture::new();
+    let mut app = fx.app_with_an_edit();
+    open(&mut app);
+    find(&mut app, "nothing-matches-this");
+    assert_eq!(app.input_mode, InputMode::FindResults);
+    wait_for_find(&mut app);
+    assert_eq!(app.input_mode, InputMode::CodeView);
+    assert_eq!(message(&app), "No matches for \"nothing-matches-this\"");
 }

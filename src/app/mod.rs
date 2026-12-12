@@ -1890,6 +1890,10 @@ pub struct App {
     /// Last find-in-files search and its hits (`:find`), or the last list
     /// of code-intelligence results.
     pub find: FindState,
+    /// The find-in-files search still reading, if any (`src/app/find.rs`).
+    pub(crate) find_job: Option<find::FindJob>,
+    /// Finished searches, most recent first, shown at once when repeated.
+    pub(crate) find_cache: Vec<find::CachedFind>,
     /// C/C++ code intelligence (`src/app/lsp.rs`). Holds nothing until the
     /// first lookup or `:lsp` command.
     pub lsp: LspState,

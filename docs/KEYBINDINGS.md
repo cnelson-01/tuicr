@@ -200,7 +200,8 @@ considers files that pass the active filters.
 | `<leader>+` / `<leader>-` | Grow / shrink the log pane (also `:set logheight N`) |
 | `<leader>b` | Open the branch picker (also `:branches`) |
 | `<leader>r` | Open the [repo switcher](#repo-switcher): jump to a repository tuicr was opened in before (also `:repos`). `<leader>r` `Enter` flips between the last two |
-| `<leader>F` | Find in files: opens the command line with `find ` from any pane (`f` does the same in the diff, file tree and changes window) |
+| `<leader>F` | Find in files: brings the last results back, on the hit last opened; with none, opens the command line with `find ` (`f` always prompts in the diff, file tree and changes window) |
+| `<leader>m` / `<leader>M` | Next / previous match of the last find in files, in whichever file (also `:cnext` / `:cprev`). See [Find in files](#find-in-files) |
 | `<leader>a` | Toggle the blame gutter (also `:blame`, `:set blame!`) |
 | `<leader>A` | Load the commit that last changed the cursor line as the review (also `:blame-commit`); works with the gutter off |
 | `<leader>v` | Open the file under the cursor in the [code view](#code-view): the whole file with its blame, and the project's folder tree beside it (also `:code`). The same key comes back to the review |
@@ -505,6 +506,7 @@ being typed starts with a dot.
 | `:stashes` / `:stash list` | Open the stash picker (`Enter` pops, `a` applies, `v` shows the stash's diff as the review, `d` drops) |
 | `:find <text>` / `:grep <text>` | Search the working tree and show the hits in place of the diff |
 | `:find` | Bring the last results back (or prompt when there are none). After a `:def` / `:usages` list, that list is the last one |
+| `:cnext` / `:cn`, `:cprev` / `:cp` | Next / previous find-in-files hit, in whichever file (same as `<leader>m` / `<leader>M`) |
 | `:def` / `:def <name>` | Go to the definition of a symbol on the cursor line (C/C++, through clangd). With a name, that symbol: on the line when it is there, otherwise looked up by name across the project |
 | `:usages` / `:usages <name>` (`:refs`) | List every use of a symbol on the cursor line, its declaration included |
 | `:info` / `:info <name>` (`:hover`) | Show the symbol's type or signature in the status bar |
@@ -627,6 +629,8 @@ A jump is anything that moves you somewhere else: opening a file, showing anothe
 | `]` / `[` (or `n` / `N`) | Next / previous changed block in the file |
 | `}` / `{` | Next / previous file of the review |
 | `/` then `n` / `N` | Search the file (same pattern rules as the diff search); `Esc` clears |
+| `<leader>F`, `:find <text>` | [Find in files](#find-in-files) from the code view: the results replace it, and `Enter` opens the hit here, with the text as the file's search so `n` / `N` go through the matches in it |
+| `<leader>m` / `<leader>M` | Next / previous find-in-files match, opening its file here (also `:cnext` / `:cprev`) |
 | `f` | Go to a file by name: type part of it, `↑` / `↓` to choose, `Enter` to open |
 | `H` | File history panel on / off |
 | `e` | Edit the file at the cursor line in the [embedded editor](#embedded-editor) (or `$EDITOR`); leaving the editor comes back to the code view, re-read |
@@ -675,19 +679,36 @@ places the cursor, opens a file or picks a revision.
 
 ## Find in files
 
-`:find <text>` (or `f` / `<leader>F`, which pre-fill the command line) searches the working tree
-with `rg`, falling back to `git grep` when ripgrep is not installed. The text is matched
-literally, case-insensitively unless it contains an uppercase letter. Hits replace the diff:
+`:find <text>` (or `f`, which pre-fills the command line) searches the working tree with
+`rg`, falling back to `git grep` when ripgrep is not installed. The text is matched
+literally, case-insensitively unless it contains an uppercase letter. The results open at
+once and fill in as the search reads; it runs in the background, and a new search stops the
+one before. Once it finishes, the hits are sorted by file and line. Hits replace the diff,
+or the code view when the search was started from there:
 
 | Key | Action |
 |-----|--------|
 | `j` / `k`, `g` / `G`, `Ctrl-d` / `Ctrl-u` | Move the selection |
-| `Enter` | Jump to the hit when its file is in the loaded diff, otherwise open the editor there (embedded, or `$EDITOR`) |
+| `Enter` | From the code view: open the hit there. From the review: jump to the hit when its file is in the loaded diff, otherwise open the editor there (embedded, or `$EDITOR`) |
 | `e` | Open the editor at the hit regardless |
 | `/` | Start a new search |
-| `Esc` / `q` | Back to the diff; `:find` brings the results back |
+| `Esc` / `q` | Back to the diff or the code view; `<leader>F` or `:find` brings the results back, on the hit last opened |
 
-Results are capped at 2000 hits and the title says when that cap was reached.
+**Stepping through the hits.** `<leader>m` and `<leader>M` (or `:cnext` / `:cprev`) go to the
+next and previous hit without the list, crossing into the next file; the first step opens
+the hit the list is on, and the status line says which hit it is (`Match 3/42 · path:line`).
+From the code view each hit opens there. From the review a hit in a file the review has is
+jumped to in the diff, and any other opens the code view (no editor is started per step).
+In the code view the searched text becomes the file's search, so `n` / `N` move between the
+matches in that file while `<leader>m` moves on to the next file's.
+
+**Repeating a search.** The last 16 searches of each repository are kept. Searching for the
+same text again shows the kept results at once while the search runs again behind them; the
+list is replaced (and the status line says so) only if the files changed since.
+
+Results are capped at 2000 hits and the title says when that cap was reached. Hits are
+working-tree lines, so in the code view they open at the working tree, also while it shows
+a commit.
 
 ## Code intelligence (C/C++)
 

@@ -143,6 +143,11 @@ const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec::new(&["set changes"], CommandKind::SetChangesVisible(true)),
     CommandSpec::new(&["set nochanges"], CommandKind::SetChangesVisible(false)),
     CommandSpec::new(&["find", "grep"], CommandKind::FindResults),
+    CommandSpec::new(&["cnext", "cn"], CommandKind::FindStep(true)),
+    CommandSpec::new(
+        &["cprev", "cp", "cN", "cprevious"],
+        CommandKind::FindStep(false),
+    ),
     CommandSpec::new(&["def"], CommandKind::Lsp(LspCommand::Definition)),
     CommandSpec::new(&["usages", "refs"], CommandKind::Lsp(LspCommand::Usages)),
     CommandSpec::new(&["info", "hover"], CommandKind::Lsp(LspCommand::Info)),
@@ -298,6 +303,8 @@ enum CommandKind {
     ToggleChanges,
     SetChangesVisible(bool),
     FindResults,
+    /// `:cnext` / `:cprev`: the next or previous find-in-files hit.
+    FindStep(bool),
     /// C/C++ code intelligence: `:def`, `:usages`, `:info`, `:lsp ...`.
     Lsp(LspCommand),
     ToggleBlame,
@@ -1582,6 +1589,11 @@ fn dispatch_command(app: &mut App, kind: CommandKind) -> CommandAfterDispatch {
         CommandKind::Lsp(command) => {
             app.exit_command_mode();
             run_lsp_command(app, command, "");
+            CommandAfterDispatch::KeepMode
+        }
+        CommandKind::FindStep(forward) => {
+            app.exit_command_mode();
+            app.find_step(forward);
             CommandAfterDispatch::KeepMode
         }
         CommandKind::FindResults => {

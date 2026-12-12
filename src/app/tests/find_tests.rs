@@ -153,3 +153,68 @@ fn reopen_without_results_prompts_instead() {
     assert_eq!(app.input_mode, InputMode::Command);
     assert_eq!(app.command_buffer, "find ");
 }
+
+#[test]
+fn stepping_opens_the_selected_hit_first_then_moves_and_wraps() {
+    // given results and no code view to open (the repository is not real)
+    let mut app = build_app();
+    app.open_find_results("n", vec![hit("a.rs", 1), hit("b.rs", 2)], "rg");
+    app.exit_find_results();
+
+    // the first step opens the hit the list is on
+    app.find_step(true);
+    assert_eq!(
+        app.take_pending_editor_target().map(|t| t.line),
+        Some(Some(1))
+    );
+    app.find_step(true);
+    assert_eq!(app.find.selected, 1);
+    assert_eq!(
+        app.take_pending_editor_target().map(|t| t.path),
+        Some(PathBuf::from("/repo/b.rs"))
+    );
+    app.find_step(true);
+    assert_eq!(app.find.selected, 0);
+    assert!(
+        app.message
+            .as_ref()
+            .is_some_and(|m| m.content.contains("wrapped to the first"))
+    );
+    app.find_step(false);
+    assert_eq!(app.find.selected, 1);
+}
+
+#[test]
+fn stepping_with_no_results_says_how_to_search() {
+    let mut app = build_app();
+    app.find_step(true);
+    assert!(
+        app.message
+            .as_ref()
+            .is_some_and(|m| m.content.contains(":find"))
+    );
+    assert_eq!(app.take_pending_editor_target(), None);
+}
+
+#[test]
+fn reopening_keeps_the_selection() {
+    let mut app = build_app();
+    app.open_find_results("n", vec![hit("a.rs", 1), hit("b.rs", 2)], "rg");
+    app.find_select_down(1);
+    app.exit_find_results();
+    app.reopen_find_results();
+    assert_eq!(app.input_mode, InputMode::FindResults);
+    assert_eq!(app.find.selected, 1);
+}
+
+#[test]
+fn find_with_no_text_on_the_command_line_prompts_from_where_it_was_typed() {
+    let mut app = build_app();
+    app.enter_command_mode();
+    app.command_buffer = "find".to_string();
+    crate::handler::handle_command_action(&mut app, crate::input::Action::SubmitInput);
+    assert_eq!(app.input_mode, InputMode::Command);
+    assert_eq!(app.command_buffer, "find ");
+    app.exit_command_mode();
+    assert_eq!(app.input_mode, InputMode::Normal);
+}

@@ -358,7 +358,7 @@ and its keys, or `?` for the full reference.
 | `[` / `]` | Previous / next hunk |
 | `m` / `M` | Next / previous comment |
 | `/` | Search the diff by case-insensitive regex, or search the file tree/help by text — whichever is focused/open |
-| `f` | Find in files: the command line opens with `find ` (also `;F` from any pane) |
+| `f` | Find in files: the command line opens with `find `; results fill in as the search reads. `;F` brings the last results back from any pane (the code view included), and `;m` / `;M` step to the next / previous match in any file |
 | `n` / `N` | Next / previous change; while a search is highlighted, next / previous match (wraps) — `Esc` clears |
 | `i` / `e` (file tree) | Filter files in / out by regex; narrows the tree **and** the diff |
 | `I` / `E` (file tree) | Clear the include / exclude filter |

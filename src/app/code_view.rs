@@ -1049,6 +1049,7 @@ impl App {
                         && self.overlay_return_mode == code)
             }
             InputMode::Help => self.overlay_return_mode == code,
+            InputMode::FindResults => self.find.from_code_view,
             InputMode::Palette => self.palette.as_ref().is_some_and(|p| p.return_mode == code),
             InputMode::Console => self.console.as_ref().is_some_and(|c| c.return_mode == code),
             InputMode::BranchPicker => self
@@ -1353,6 +1354,36 @@ impl App {
         });
         if let Some(cv) = self.code_view.as_mut() {
             cv.set_focus(CodeFocus::Code);
+        }
+    }
+
+    /// Open a find-in-files hit: `path` as the working tree has it (which
+    /// is what was searched), at `line` (from 1), as a jump. With `query`
+    /// the file's search becomes the text searched for, so `n` / `N` go
+    /// through its matches in this file.
+    pub fn code_view_open_hit(&mut self, path: &Path, line: u32, query: Option<&str>) {
+        let Some(cv) = self.code_view.as_mut() else {
+            return;
+        };
+        cv.record_jump();
+        self.code_view_show(Show {
+            current: path.to_path_buf(),
+            path: path.to_path_buf(),
+            revision: None,
+            line: Some(line.saturating_sub(1) as usize),
+            renamed_from: None,
+            first_mark: false,
+        });
+        let Some(cv) = self.code_view.as_mut() else {
+            return;
+        };
+        cv.set_focus(CodeFocus::Code);
+        let height = cv.code_height;
+        if let Some(doc) = cv.doc.as_mut() {
+            doc.recenter(height, Recenter::Center);
+        }
+        if let Some(query) = query {
+            cv.search = SearchPattern::new(&regex::escape(query)).ok();
         }
     }
 

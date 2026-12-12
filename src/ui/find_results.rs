@@ -32,6 +32,11 @@ pub(super) fn render_find_results(frame: &mut Frame, app: &mut App, area: Rect) 
                 .unwrap_or_default();
             format!(" {title}{cap}{note} ")
         }
+        None if find.searching => format!(
+            " Find \u{00b7} \"{}\" \u{00b7} {count} hit{} so far \u{00b7} searching\u{2026} ",
+            find.query,
+            if count == 1 { "" } else { "s" },
+        ),
         None => format!(
             " Find \u{00b7} \"{}\" \u{00b7} {count} hit{}{cap} \u{00b7} {} ",
             find.query,
@@ -91,6 +96,14 @@ pub(super) fn render_find_results(frame: &mut Frame, app: &mut App, area: Rect) 
         })
         .collect();
 
+    let lines = if lines.is_empty() && find.searching {
+        vec![Line::from(Span::styled(
+            "  Searching\u{2026}",
+            Style::default().fg(theme.fg_secondary),
+        ))]
+    } else {
+        lines
+    };
     app.find.scroll_offset = offset;
     app.find.viewport_height = height;
     frame.render_widget(

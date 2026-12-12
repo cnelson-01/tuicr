@@ -131,7 +131,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         .split(frame.area());
 
     status_bar::render_header(frame, app, chunks[0]);
-    if app.code_view_active() {
+    if app.code_view_active() && app.input_mode == InputMode::FindResults {
+        // Results asked for from the code view take its place until a hit
+        // is opened or the list is closed.
+        find_results::render_find_results(frame, app, chunks[1]);
+    } else if app.code_view_active() {
         // The code view stands in for the review's panes until it is left.
         code_view::render_code_view(frame, app, chunks[1]);
     } else {

@@ -591,7 +591,21 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 "  :find <text>",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" Search the working tree (rg, or git grep); f or <leader>F prompts"),
+            Span::raw(" Search the working tree (rg, or git grep), in the background; f prompts"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  <leader>F ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("The last results again, on the hit last opened (or prompt)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  <leader>m M",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" Next / previous match in any file (:cnext / :cprev)"),
         ]),
         Line::from(vec![
             Span::styled(
@@ -599,7 +613,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw(
-                "Jump to the hit in the diff (or open $EDITOR at it) / always open the editor",
+                "Open the hit in the code view, or the diff (else $EDITOR) / always the editor",
             ),
         ]),
         Line::from(vec![
@@ -607,7 +621,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 "  /  Esc    ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw("New search / back to the diff (`:find` brings the results back)"),
+            Span::raw("New search / back to the diff or code view (<leader>F brings them back)"),
         ]),
         Line::from(""),
         Line::from(Span::styled(

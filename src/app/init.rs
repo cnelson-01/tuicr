@@ -724,6 +724,8 @@ impl App {
             changes_pane_wanted: false,
             submodule_vcs: None,
             find: FindState::default(),
+            find_job: None,
+            find_cache: Vec::new(),
             lsp: LspState::default(),
             details: None,
             blame: BlameState::default(),
