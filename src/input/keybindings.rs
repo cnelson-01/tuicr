@@ -428,11 +428,19 @@ fn q_action(q_quits: bool) -> Action {
     }
 }
 
+/// Whether `key` is the leader. Shift is allowed: under the kitty keyboard
+/// protocol a key typed with Shift (`;` on many non-US layouts) arrives
+/// with the modifier attached, and the character already says which key it
+/// was. Without this the leader is dropped and the key after it runs on
+/// its own (`;v` turned into `v`, visual selection).
+pub fn is_leader_key(key: KeyEvent, leader_key: char) -> bool {
+    key.code == KeyCode::Char(leader_key)
+        && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT)
+}
+
 fn map_normal_mode_with_q_quits(key: KeyEvent, leader_key: char, q_quits: bool) -> Action {
     match (key.code, key.modifiers) {
-        (KeyCode::Char(key), KeyModifiers::NONE) if key == leader_key => {
-            Action::PendingLeaderCommand
-        }
+        _ if is_leader_key(key, leader_key) => Action::PendingLeaderCommand,
 
         // Cursor movement (vim-like: cursor moves, scroll follows when needed)
         (KeyCode::Char('j') | KeyCode::Down, KeyModifiers::NONE) => Action::CursorDown(1),
@@ -922,7 +930,7 @@ fn map_commit_select_mode_with_q_quits(key: KeyEvent, leader_key: char, q_quits:
         // The leader works here for the pickers that open over the selector
         // (`main.rs` decides which second keys act). Last, so a leader that
         // is also one of the selector's own keys (Space) keeps that meaning.
-        (KeyCode::Char(c), KeyModifiers::NONE) if c == leader_key => Action::PendingLeaderCommand,
+        _ if is_leader_key(key, leader_key) => Action::PendingLeaderCommand,
         _ => Action::None,
     }
 }
@@ -1000,7 +1008,7 @@ pub fn map_file_tree_mode(key: KeyEvent, leader_key: char) -> Action {
 pub fn map_file_tree_mode_with_q_quits(key: KeyEvent, leader_key: char, q_quits: bool) -> Action {
     // The leader key wins: `;e` (toggle file list) must not be swallowed by
     // the exclude-filter binding.
-    if key.code == KeyCode::Char(leader_key) && key.modifiers == KeyModifiers::NONE {
+    if is_leader_key(key, leader_key) {
         return map_normal_mode_with_q_quits(key, leader_key, q_quits);
     }
     match (key.code, key.modifiers) {
@@ -1035,7 +1043,7 @@ pub fn map_file_tree_prompt_mode(key: KeyEvent) -> Action {
 pub fn map_code_view_mode(key: KeyEvent, leader_key: char) -> Action {
     use CodeKey::*;
     match (key.code, key.modifiers) {
-        (KeyCode::Char(c), KeyModifiers::NONE) if c == leader_key => Action::PendingLeaderCommand,
+        _ if is_leader_key(key, leader_key) => Action::PendingLeaderCommand,
 
         (KeyCode::Char('j') | KeyCode::Down, KeyModifiers::NONE) => Action::CursorDown(1),
         (KeyCode::Char('k') | KeyCode::Up, KeyModifiers::NONE) => Action::CursorUp(1),
@@ -1766,6 +1774,44 @@ mod tests {
             DEFAULT_LEADER_KEY,
         );
         assert_eq!(action, Action::PendingLeaderCommand);
+    }
+
+    #[test]
+    fn should_take_a_shifted_leader_as_the_leader_in_every_pane() {
+        // given `;` as the kitty keyboard protocol reports it on a layout
+        // where it is typed with Shift
+        let shifted = KeyEvent::new(KeyCode::Char(';'), KeyModifiers::SHIFT);
+
+        // then every pane's map opens the leader, so `;v` is not `v`
+        assert_eq!(
+            map_key_to_action(shifted, InputMode::Normal, ';'),
+            Action::PendingLeaderCommand
+        );
+        assert_eq!(
+            map_file_tree_mode(shifted, ';'),
+            Action::PendingLeaderCommand
+        );
+        assert_eq!(
+            map_log_pane_mode(shifted, ';', false),
+            Action::PendingLeaderCommand
+        );
+        assert_eq!(
+            map_changes_pane_mode(shifted, ';', false),
+            Action::PendingLeaderCommand
+        );
+        assert_eq!(
+            map_code_view_mode(shifted, ';'),
+            Action::PendingLeaderCommand
+        );
+        // and a leader with another modifier stays that shortcut
+        assert_ne!(
+            map_key_to_action(
+                KeyEvent::new(KeyCode::Char(';'), KeyModifiers::CONTROL),
+                InputMode::Normal,
+                ';'
+            ),
+            Action::PendingLeaderCommand
+        );
     }
 
     #[test]
