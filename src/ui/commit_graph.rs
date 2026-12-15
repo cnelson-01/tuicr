@@ -20,9 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 use ratatui::text::Span;
 
-use crate::app::{STAGED_SELECTION_ID, UNSTAGED_SELECTION_ID};
 use crate::theme::Theme;
-use crate::ui::commit_row::CommitRowLayout;
+use crate::ui::commit_row::{CommitRowLayout, is_pseudo_commit};
 use crate::ui::styles;
 use crate::vcs::{CommitInfo, MainTrack};
 
@@ -100,20 +99,15 @@ pub struct CommitGraph {
 }
 
 impl CommitGraph {
-    /// Rendered gutter width in lanes for rows `row_width` columns wide
+    /// Rendered gutter width in lanes for the rows of `commits` (the list
+    /// the graph was computed from) drawn `row_width` columns wide
     /// (0 = no gutter): every lane the layout uses, as far as the row can
     /// spare beside the summary and the author, and at least
     /// [`MIN_GUTTER_LANES`] of them however narrow the row.
-    pub fn gutter_lanes(&self, row_width: usize) -> usize {
-        let room = CommitRowLayout::graph_room(row_width) / 2;
+    pub fn gutter_lanes(&self, commits: &[CommitInfo], row_width: usize) -> usize {
+        let room = CommitRowLayout::graph_room(commits, row_width) / 2;
         self.lane_count.min(room.max(MIN_GUTTER_LANES))
     }
-}
-
-fn is_pseudo_commit(commit: &CommitInfo) -> bool {
-    commit.id == STAGED_SELECTION_ID
-        || commit.id == UNSTAGED_SELECTION_ID
-        || commit.id == crate::app::MERGE_SELECTION_ID
 }
 
 #[derive(Debug, Clone)]
@@ -465,6 +459,7 @@ pub fn graph_row_spans(row: &GraphRow, gutter_lanes: usize, theme: &Theme) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::STAGED_SELECTION_ID;
     use chrono::{TimeZone, Utc};
 
     fn commit(id: &str, parents: &[&str]) -> CommitInfo {
@@ -803,7 +798,7 @@ mod tests {
         let graph = compute_commit_graph(&commits, None);
         // then the gutter collapses instead of opening a lane per commit
         assert_eq!(graph.lane_count, 0);
-        assert_eq!(graph.gutter_lanes(120), 0);
+        assert_eq!(graph.gutter_lanes(&commits, 120), 0);
         assert_eq!(graph.rows.len(), 3);
     }
 
@@ -1245,15 +1240,16 @@ mod tests {
     #[test]
     fn should_widen_the_gutter_as_far_as_the_row_can_spare() {
         // given a layout that needs twelve lanes
-        let graph = compute_commit_graph(&twelve_tips(), None);
+        let commits = twelve_tips();
+        let graph = compute_commit_graph(&commits, None);
         assert_eq!(graph.lane_count, 12);
         // then a narrow row still gets the minimum
-        assert_eq!(graph.gutter_lanes(80), MIN_GUTTER_LANES);
-        // a wider one the lanes it can spare beside the summary and author
-        assert_eq!(CommitRowLayout::graph_room(200), 200 - 88);
-        assert_eq!(graph.gutter_lanes(88 + 2 * 10), 10);
+        assert_eq!(graph.gutter_lanes(&commits, 80), MIN_GUTTER_LANES);
+        // a wider one the lanes it can spare beside the other columns
+        let other_columns = 200 - CommitRowLayout::graph_room(&commits, 200);
+        assert_eq!(graph.gutter_lanes(&commits, other_columns + 2 * 10), 10);
         // and a wide one every lane the layout uses, no more
-        assert_eq!(graph.gutter_lanes(200), 12);
+        assert_eq!(graph.gutter_lanes(&commits, 200), 12);
     }
 
     #[test]

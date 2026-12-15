@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use crate::app::{MERGE_SELECTION_ID, STAGED_SELECTION_ID, UNSTAGED_SELECTION_ID};
 use crate::theme::Theme;
 use crate::ui::styles;
-use crate::ui::text_utils::truncate_or_pad;
+use crate::ui::text_utils::{text_cells, truncate_or_pad};
 use crate::vcs::CommitInfo;
 use crate::vcs::traits::RefKind;
 
@@ -47,15 +47,43 @@ impl Default for CommitRowLayout {
 const MAX_SUMMARY_WIDTH: usize = 100;
 const MAX_BRANCH_WIDTH: usize = 24;
 const MAX_AUTHOR_WIDTH: usize = 20;
-// cursor(2) + range bar(2) + checkbox(2) + hash(8) + time slot(~12)
+// cursor(2) + range bar(2) + checkbox(2) + reviewed mark(2)
+const MARKERS_WIDTH: usize = 8;
+const AUTHOR_LEAD: &str = "  ";
+const TIME_LEAD: &str = " \u{00b7} ";
+/// Columns that do not flex in a typical row, for [`CommitRowLayout::fit`],
+/// which has no rows to measure: a 7-character hash and a short time.
 const FIXED_ROW_WIDTH: usize = 26;
 
+/// Columns the rows of `commits` need beside the graph, the branch chips,
+/// the summary and the author. The hash is measured because git abbreviates
+/// it to as many characters as the repository needs (10 and more in a large
+/// one), and the time because it runs from `1m` to `just now`: guessing
+/// either one short cuts the time's unit off at the right edge.
+fn fixed_columns(commits: &[CommitInfo]) -> usize {
+    let mut hash = 0;
+    let mut time = 0;
+    for commit in commits.iter().filter(|commit| !is_pseudo_commit(commit)) {
+        hash = hash.max(text_cells(&commit.short_id));
+        time = time.max(text_cells(&format_relative_short(&commit.time)));
+    }
+    MARKERS_WIDTH + hash + 1 + text_cells(AUTHOR_LEAD) + text_cells(TIME_LEAD) + time
+}
+
+/// Rows that stand for uncommitted work: no hash, author or time.
+pub(super) fn is_pseudo_commit(commit: &CommitInfo) -> bool {
+    commit.id == STAGED_SELECTION_ID
+        || commit.id == UNSTAGED_SELECTION_ID
+        || commit.id == MERGE_SELECTION_ID
+}
+
 impl CommitRowLayout {
-    /// Columns a graph gutter can take in a row `total_width` wide while
+    /// Columns a graph gutter can take in rows `total_width` wide while
     /// the summary and the author keep their floors.
-    pub fn graph_room(total_width: usize) -> usize {
+    pub fn graph_room(commits: &[CommitInfo], total_width: usize) -> usize {
         let floors = Self::default();
-        total_width.saturating_sub(FIXED_ROW_WIDTH + floors.summary_width + floors.author_width)
+        total_width
+            .saturating_sub(fixed_columns(commits) + floors.summary_width + floors.author_width)
     }
 
     /// Size the columns to the rows that will be drawn: the branch column
@@ -66,7 +94,7 @@ impl CommitRowLayout {
     pub fn fit_rows(commits: &[CommitInfo], total_width: usize, graph_width: usize) -> Self {
         let needed_branch = commits.iter().map(chip_columns).max().unwrap_or(0);
         let base = Self::default();
-        let available = total_width.saturating_sub(FIXED_ROW_WIDTH + graph_width);
+        let available = total_width.saturating_sub(fixed_columns(commits) + graph_width);
         let branch_cap = MAX_BRANCH_WIDTH.max(available * 2 / 5);
         let branch_width = needed_branch.min(branch_cap);
         let mut remaining = available.saturating_sub(branch_width);
@@ -343,9 +371,8 @@ pub fn render_commit_row<'a>(spec: &CommitRowSpec<'a>) -> Line<'a> {
     let when = format_relative_short(&spec.commit.time);
     spans.push(Span::styled(
         format!(
-            "  {} \u{00b7} {}",
+            "{AUTHOR_LEAD}{}{TIME_LEAD}{when}",
             truncate_or_pad(&spec.commit.author, layout.author_width),
-            when
         ),
         Style::default().fg(theme.fg_secondary),
     ));
@@ -656,7 +683,11 @@ mod tests {
         assert_eq!(layout.branch_width, needed);
         assert_eq!(layout.author_width, 20);
         assert_eq!(
-            FIXED_ROW_WIDTH + 4 + layout.branch_width + layout.summary_width + layout.author_width,
+            fixed_columns(&[tagged.clone(), plain.clone()])
+                + 4
+                + layout.branch_width
+                + layout.summary_width
+                + layout.author_width,
             200
         );
 
@@ -669,6 +700,85 @@ mod tests {
         let narrow = CommitRowLayout::fit_rows(&[tagged], 80, 4);
         assert!(narrow.summary_width >= CommitRowLayout::default().summary_width);
         assert!(narrow.author_width >= CommitRowLayout::default().author_width);
+    }
+
+    /// The row's text as a pane `width` columns wide shows it: whatever is
+    /// past the right edge is cut off.
+    fn shown(commits: &[CommitInfo], commit: &CommitInfo, width: usize) -> String {
+        let theme = Theme::dark();
+        let line = render_commit_row(&CommitRowSpec {
+            commit,
+            is_cursor: false,
+            is_selected: false,
+            is_loaded: false,
+            is_reviewed: false,
+            theme: &theme,
+            graph: None,
+            layout: CommitRowLayout::fit_rows(commits, width, 0),
+        });
+        let area = ratatui::layout::Rect::new(0, 0, width as u16, 1);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(line, area, &mut buffer);
+        buffer.content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    fn commit_aged(short_id: &str, summary: &str, age: chrono::Duration) -> CommitInfo {
+        CommitInfo {
+            short_id: short_id.to_string(),
+            time: Utc::now() - age,
+            ..commit("abc1234", summary, None)
+        }
+    }
+
+    #[test]
+    fn should_show_the_whole_time_however_long_the_hash() {
+        // given the hash lengths git abbreviates to in small and large repos
+        for hash in ["abc1234", "abc1234def", "abc1234def56789"] {
+            let commits = [
+                commit_aged(hash, "Newest", chrono::Duration::seconds(5)),
+                commit_aged(hash, "Minutes", chrono::Duration::minutes(1)),
+                commit_aged(hash, "Hours", chrono::Duration::minutes(11 * 60 + 5)),
+                commit_aged(hash, "Months", chrono::Duration::days(335)),
+            ];
+            // when the pane has room for every column
+            for width in [120, 200] {
+                // then no unit is cut off at the right edge
+                for (c, when) in commits.iter().zip(["just now", "1m", "11h", "11mo"]) {
+                    let text = shown(&commits, c, width);
+                    assert!(
+                        text.trim_end().ends_with(&format!("\u{00b7} {when}")),
+                        "{hash} at {width}: {text:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_show_the_whole_time_beside_wide_characters() {
+        // given summaries and an author with characters two columns wide
+        let mut commits = [
+            commit_aged(
+                "abc1234",
+                "\u{1f41b}\u{1f41b}\u{1f41b} Fix it",
+                chrono::Duration::hours(11),
+            ),
+            commit_aged(
+                "abc1234",
+                &"\u{4fee}".repeat(200),
+                chrono::Duration::hours(12),
+            ),
+            commit_aged("abc1234", "Plain", chrono::Duration::hours(13)),
+        ];
+        commits[2].author = "\u{5c71}\u{7530}".to_string();
+        // when / then
+        for (c, when) in commits.iter().zip(["11h", "12h", "13h"]) {
+            let text = shown(&commits, c, 120);
+            assert!(
+                text.trim_end().ends_with(&format!("\u{00b7} {when}")),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

@@ -17,14 +17,29 @@ pub(super) fn truncate_str(s: &str, max_len: usize) -> String {
     }
 }
 
-/// Truncate or pad a string to a specific width
+/// Truncate or pad a string to exactly `width` cells on screen, so whatever
+/// follows it lines up even when it has wide characters (CJK, emoji).
 pub(super) fn truncate_or_pad(s: &str, width: usize) -> String {
-    let char_count = s.chars().count();
-    if char_count > width {
-        s.chars().take(width.saturating_sub(3)).collect::<String>() + "..."
+    let mut cells = text_cells(s);
+    let mut out = String::with_capacity(s.len().max(width));
+    if cells > width {
+        let room = width.saturating_sub(3);
+        cells = 0;
+        for grapheme in s.graphemes(true) {
+            let grapheme_width = grapheme_cells(grapheme);
+            if cells + grapheme_width > room {
+                break;
+            }
+            out.push_str(grapheme);
+            cells += grapheme_width;
+        }
+        out.push_str("...");
+        cells += 3;
     } else {
-        format!("{s:width$}")
+        out.push_str(s);
     }
+    out.push_str(&" ".repeat(width.saturating_sub(cells)));
+    out
 }
 
 pub(super) fn truncate_or_pad_pairs_by_chars(
@@ -385,7 +400,7 @@ fn grapheme_cells(grapheme: &str) -> usize {
 }
 
 /// Cells `text` takes when ratatui draws it.
-fn text_cells(text: &str) -> usize {
+pub(super) fn text_cells(text: &str) -> usize {
     text.graphemes(true).map(grapheme_cells).sum()
 }
 
