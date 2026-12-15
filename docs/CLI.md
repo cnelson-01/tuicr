@@ -29,6 +29,13 @@ URL.
 including an older known-good one. It only accepts a version number — there is
 no `latest` keyword; omit the argument to get the newest release.
 
+A bare `tuicr` started outside any repository opens the one it was last used in and
+says so in the status bar; `<leader>r` switches from there. It exits with an error
+instead when no repository it was used in still opens, when the directory does belong
+to a repository but that one cannot be opened, or when the command line asks for
+something in the working directory's repository (`-r`, `-w`, `--path`, `--all-files`,
+`--remote`, `--repo-url`) or for `--stdout`.
+
 There is no `tuicr help` subcommand. Use `-h` / `--help`, which also works per
 command (`tuicr review add --help`).
 

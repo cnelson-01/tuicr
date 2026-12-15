@@ -47,6 +47,25 @@ pub struct CliArgs {
     pub helix_setup: bool,
 }
 
+impl CliArgs {
+    /// Whether this launch only asks for the TUI: nothing on the command
+    /// line names something to review, which would mean something in the
+    /// working directory's repository, and no caller waits for the export.
+    /// Such a launch may open another repository when there is none here.
+    pub fn is_bare_launch(&self) -> bool {
+        !self.output_to_stdout
+            && self.revisions.is_none()
+            && !self.working_tree
+            && self.path_filter.is_none()
+            && self.file_path.is_none()
+            && !self.all_files
+            && self.start_line.is_none()
+            && self.pr_target.is_none()
+            && self.repo_url.is_none()
+            && self.remote.is_none()
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "tuicr",
@@ -706,6 +725,30 @@ mod tests {
     fn should_leave_theme_none_when_not_provided() {
         let parsed = parse_for_test(&["tuicr"]).expect("parse should succeed");
         assert_eq!(parsed.theme, None);
+    }
+
+    #[test]
+    fn should_tell_a_bare_launch_from_one_that_names_a_review() {
+        for args in [
+            &["tuicr"][..],
+            &["tuicr", "tui"],
+            &["tuicr", "--theme", "dark", "--no-update-check"],
+        ] {
+            assert!(parse_for_test(args).unwrap().is_bare_launch(), "{args:?}");
+        }
+        for args in [
+            &["tuicr", "-r", "HEAD~1.."][..],
+            &["tuicr", "-w"],
+            &["tuicr", "-p", "src"],
+            &["tuicr", "--file", "a.rs"],
+            &["tuicr", "--all-files"],
+            &["tuicr", "--stdout"],
+            &["tuicr", "--remote", "origin"],
+            &["tuicr", "--repo-url", "https://github.com/agavra/tuicr"],
+            &["tuicr", "pr", "125"],
+        ] {
+            assert!(!parse_for_test(args).unwrap().is_bare_launch(), "{args:?}");
+        }
     }
 
     #[test]

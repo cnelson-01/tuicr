@@ -159,6 +159,71 @@ fn root_of(app: &App) -> PathBuf {
     recent_repos::canonical(app.current_repo_root().expect("a repository root"))
 }
 
+// ── Launching outside a repository ───────────────────────────────────────
+
+#[test]
+fn should_open_the_repository_used_last() {
+    // given
+    let sandbox = Sandbox::new();
+    let alpha = Repo::new("alpha", "commit in alpha");
+    let beta = Repo::new("beta", "commit in beta");
+    recent_repos::record(&sandbox.store(), &alpha.root(), 100).unwrap();
+    recent_repos::record(&sandbox.store(), &beta.root(), 200).unwrap();
+    let settings = sandbox.settings();
+
+    // when
+    let mut app = App::open_last_repo(&Theme::dark(), &settings).expect("an app");
+    app.finish_launch(&settings, None);
+
+    // then it is an ordinary launch there, and the user is told where
+    assert_eq!(root_of(&app), beta.root());
+    assert_eq!(app.input_mode, InputMode::CommitSelect);
+    assert_eq!(subjects(&app), [beta.subject.as_str()]);
+    assert_eq!(
+        app.last_repo_warning(),
+        format!(
+            "Not in a repository: opened {}, the last one used (;r to switch)",
+            beta.name()
+        )
+    );
+
+    // and the switcher leads on from there
+    assert!(app.switch_repo(&alpha.root(), &settings, None));
+    assert_eq!(root_of(&app), alpha.root());
+}
+
+#[test]
+fn should_pass_over_listed_repositories_that_do_not_open() {
+    // given a list whose newest entries are a deleted directory and one
+    // that is no repository any more
+    let sandbox = Sandbox::new();
+    let alpha = Repo::new("alpha", "commit in alpha");
+    let plain = tempfile::tempdir().expect("tempdir");
+    let gone = sandbox.dir.path().join("gone");
+    recent_repos::record(&sandbox.store(), &alpha.root(), 100).unwrap();
+    recent_repos::record(&sandbox.store(), plain.path(), 200).unwrap();
+    recent_repos::record(&sandbox.store(), &gone, 300).unwrap();
+
+    // when
+    let app = App::open_last_repo(&Theme::dark(), &sandbox.settings()).expect("an app");
+
+    // then
+    assert_eq!(root_of(&app), alpha.root());
+    assert_eq!(sandbox.listed().len(), 3, "the list is not pruned");
+}
+
+#[test]
+fn should_open_nothing_when_no_listed_repository_opens() {
+    // given
+    let sandbox = Sandbox::new();
+
+    // then neither an empty list, nor no list, nor one of dead entries
+    assert!(App::open_last_repo(&Theme::dark(), &sandbox.settings()).is_none());
+    assert!(App::open_last_repo(&Theme::dark(), &LaunchSettings::default()).is_none());
+    recent_repos::record(&sandbox.store(), &sandbox.dir.path().join("gone"), 100).unwrap();
+    assert!(App::open_last_repo(&Theme::dark(), &sandbox.settings()).is_none());
+}
+
 // ── Switching ────────────────────────────────────────────────────────────
 
 #[test]

@@ -27,7 +27,8 @@
 - Cherry-pick or rebase from the commit selector (`p` / `b`); conflicts drop you straight
   into the resolution view.
 - Repo switcher (`;r`): fuzzy-jump to any repository you opened before without leaving
-  tuicr, and `:fetchall` fetches every one of them in the background.
+  tuicr, and `:fetchall` fetches every one of them in the background. Started outside a
+  repository, tuicr opens the one you used last.
 - An editor inside the review: `e` opens the file at the cursor in an embedded
   [Helix](https://helix-editor.com), with your own Helix config and language servers.
   `Ctrl-g` goes back to the review, which reloads the diff and tints what you changed.

@@ -244,6 +244,8 @@ fn main() -> anyhow::Result<()> {
         false
     };
 
+    let bare_launch = cli_args.is_bare_launch();
+
     // --path implies --working-tree unless -r is explicitly provided
     if cli_args.path_filter.is_some() && !cli_args.working_tree && cli_args.revisions.is_none() {
         cli_args.working_tree = true;
@@ -401,9 +403,12 @@ fn main() -> anyhow::Result<()> {
         background_status_probe: true,
     };
 
-    let mut app = match profile::time("startup.app_init", || {
+    // Set when the app is on another repository than the one around the
+    // working directory, because there is none there.
+    let mut opened_last_repo = false;
+    let launched = profile::time("startup.app_init", || {
         App::new(
-            theme,
+            theme.clone_sharing_highlighter(),
             settings.comment_types(),
             settings.output_to_stdout,
             AppStartupOptions {
@@ -417,7 +422,27 @@ fn main() -> anyhow::Result<()> {
                 ..settings.startup_options(None)
             },
         )
-    }) {
+    })
+    .or_else(|e| {
+        // A bare `tuicr` outside any repository opens the last one used:
+        // the repo switcher leads anywhere else from there. A repository
+        // that is here but does not open is still an error, or the user
+        // would be looking at another one without knowing why.
+        let no_repository_here = matches!(e, tuicr::error::TuicrError::NotARepository)
+            && !std::env::current_dir().is_ok_and(|cwd| tuicr::vcs::has_repository_marker(&cwd));
+        if !no_repository_here || !bare_launch {
+            return Err(e);
+        }
+        let app = App::open_last_repo(&theme, &settings).ok_or(e)?;
+        opened_last_repo = true;
+        // As after a switch: what runs in the working directory (`$EDITOR`,
+        // the forge CLIs) runs in the repository on screen.
+        if let Some(root) = app.current_repo_root() {
+            let _ = std::env::set_current_dir(root);
+        }
+        Ok(app)
+    });
+    let mut app = match launched {
         Ok(mut app) => {
             startup_warnings.extend(app.finish_launch(&settings, terminal_width()));
             app
@@ -481,7 +506,9 @@ fn main() -> anyhow::Result<()> {
     // It needs its own handle on the terminal the TUI is on.
     let busy = busy_indicator_writer(cli_args.output_to_stdout).map(BusyIndicator::start);
 
-    if let Some(message) = preferred_startup_warning(&startup_warnings) {
+    if opened_last_repo {
+        app.set_warning(app.last_repo_warning());
+    } else if let Some(message) = preferred_startup_warning(&startup_warnings) {
         app.set_warning(message);
     }
 
@@ -1343,9 +1370,9 @@ fn main() -> anyhow::Result<()> {
         if let Some(target) = app.take_pending_repo_switch() {
             if app.switch_repo(&target, &settings, terminal_width()) {
                 pending_ctrl_c = None;
-                // The one place tuicr changes its working directory: `$EDITOR`,
-                // the forge CLIs and relative `:repo` paths then behave as
-                // they would after a relaunch in the new repository.
+                // The one place a running tuicr changes its working directory:
+                // `$EDITOR`, the forge CLIs and relative `:repo` paths then
+                // behave as they would after a relaunch in the new repository.
                 if let Some(root) = app.current_repo_root().map(|root| root.to_path_buf()) {
                     let _ = std::env::set_current_dir(&root);
                     // The embedded editor keeps its own record of the

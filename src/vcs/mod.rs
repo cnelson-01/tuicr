@@ -388,6 +388,14 @@ pub fn detect_vcs_at(
     Err(TuicrError::NotARepository)
 }
 
+/// Whether `dir` or a directory above it is marked as a repository, usable
+/// or not. Tells "there is no repository here" apart from "the repository
+/// here cannot be opened", which [`detect_vcs`] answers alike.
+pub fn has_repository_marker(dir: &Path) -> bool {
+    dir.ancestors()
+        .any(|d| [".git", ".jj", ".hg"].iter().any(|m| d.join(m).exists()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +513,27 @@ mod tests {
 
         // then
         assert!(matches!(result, Err(TuicrError::NotARepository)));
+    }
+
+    #[test]
+    fn should_see_a_repository_marker_even_when_the_repository_does_not_open() {
+        // given a plain directory, and one whose `.git` is no repository
+        let temp = tempfile::tempdir().expect("tempdir");
+        let broken = temp.path().join("broken");
+        let inside = broken.join("src");
+        std::fs::create_dir_all(broken.join(".git")).expect("create .git");
+        std::fs::create_dir_all(&inside).expect("create src");
+
+        // then both report no repository, and only the marker tells them apart
+        for (dir, marked) in [(temp.path(), false), (&inside, true)] {
+            let result = detect_vcs_at(
+                dir,
+                GitBackendPreference::Libgit2,
+                DiffWhitespaceMode::Normal,
+            );
+            assert!(matches!(result, Err(TuicrError::NotARepository)));
+            assert_eq!(has_repository_marker(dir), marked, "{}", dir.display());
+        }
     }
 
     #[test]

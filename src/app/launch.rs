@@ -25,6 +25,7 @@ use super::{
 use crate::config::{AppConfig, CommentTypeConfig};
 use crate::forge::remote_comments::PrCommentsVisibility;
 use crate::persistence::recent_repos;
+use crate::theme::Theme;
 use crate::vcs::{DiffWhitespaceMode, GitBackendPreference};
 
 /// Hide the file list by default on terminals narrower than this.
@@ -102,6 +103,39 @@ impl LaunchSettings {
 }
 
 impl App {
+    /// A fresh app on the repository tuicr was last opened in, for a launch
+    /// where there is none. One that is gone or no longer opens is passed
+    /// over for the next most recent; it stays on the list, which is the
+    /// switcher's to prune. `None` when no listed repository opens.
+    ///
+    /// Like [`App::switch_repo`], it leaves the process's working directory
+    /// to `main.rs`.
+    pub fn open_last_repo(theme: &Theme, settings: &LaunchSettings) -> Option<App> {
+        let file = settings.recent_repos_path.as_deref()?;
+        recent_repos::load(file)
+            .into_iter()
+            .filter(|repo| repo.path.is_dir())
+            .find_map(|repo| {
+                App::new(
+                    theme.clone_sharing_highlighter(),
+                    settings.comment_types(),
+                    settings.output_to_stdout,
+                    settings.startup_options(Some(&repo.path)),
+                )
+                .ok()
+            })
+    }
+
+    /// What to tell the user after [`App::open_last_repo`]: that this is not
+    /// the directory they started in, and how to get elsewhere.
+    pub fn last_repo_warning(&self) -> String {
+        let name = self.current_repo_root().map(repo_name).unwrap_or_default();
+        format!(
+            "Not in a repository: opened {name}, the last one used ({}r to switch)",
+            self.leader_key
+        )
+    }
+
     /// Apply everything the CLI and the config decide about a fresh app.
     /// `terminal_width` is the terminal's width in columns when it is known.
     pub fn apply_launch_settings(

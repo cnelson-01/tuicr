@@ -978,6 +978,10 @@ directory, beside the `reviews` folder (`~/.local/share/tuicr/` on Linux,
 goes onto it when tuicr is started in it (not by `--file`, `--all-files` or `tuicr pr`
 launches), when you switch to it, and when you open it with `:repo <path>`.
 
+Started outside any repository, a bare `tuicr` opens the most recent one on this list
+that still opens, with a warning naming it, so `<leader>r` can take you anywhere from
+there. See [CLI.md](CLI.md#commands) for when it stops with an error instead.
+
 Under `--stdout` the switcher opens but will not switch: the caller is waiting for the
 review of the repository tuicr was started in.
 
