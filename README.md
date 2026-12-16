@@ -357,6 +357,8 @@ and its keys, or `?` for the full reference.
 | `g` / `G` | Top / bottom |
 | `{` / `}` | Previous / next file |
 | `[` / `]` | Previous / next hunk |
+| `h` / `l` | Pan long lines (`zH` / `zL` by half a column, `zs` / `ze` to the start / end) |
+| `zw` | Wrap long lines, or go back to panning them (also in the code view) |
 | `m` / `M` | Next / previous comment |
 | `/` | Search the diff by case-insensitive regex, or search the file tree/help by text — whichever is focused/open |
 | `f` | Find in files: the command line opens with `find `; results fill in as the search reads. `;F` brings the last results back from any pane (the code view included), and `;m` / `;M` step to the next / previous match in any file |

@@ -31,12 +31,12 @@ const GUIDE: &str = "docs/guide.md";
 ///    `docs/old.md` is renamed to `docs/guide.md`
 /// 3. Cy, 2024-06-20, "add six": `six` appended to `src/lib.rs`, a line
 ///    appended to `docs/guide.md`
-struct Fixture {
+pub(super) struct Fixture {
     dir: tempfile::TempDir,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let fx = Self {
             dir: tempfile::tempdir().expect("tempdir"),
         };
@@ -99,7 +99,7 @@ impl Fixture {
         );
     }
 
-    fn write(&self, name: &str, content: &str) {
+    pub(super) fn write(&self, name: &str, content: &str) {
         let path = self.root().join(name);
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
         std::fs::write(path, content).expect("write");
@@ -144,7 +144,7 @@ impl Fixture {
     }
 
     /// An app reviewing what the working tree changes.
-    fn app_on_the_working_tree(&self) -> App {
+    pub(super) fn app_on_the_working_tree(&self) -> App {
         let mut app = self.bare_app();
         app.reload_diff_files().expect("load the working tree");
         app
@@ -199,7 +199,7 @@ fn cursor_line(app: &App) -> (usize, String) {
     (doc.cursor + 1, doc.lines[doc.cursor].clone())
 }
 
-fn open(app: &mut App) {
+pub(super) fn open(app: &mut App) {
     app.open_code_view(false);
     app.code_view_settle();
 }
@@ -209,7 +209,7 @@ fn go_to(app: &mut App, line: usize) {
     app.code_view_settle();
 }
 
-fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+pub(super) fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
     let mut terminal =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
     terminal

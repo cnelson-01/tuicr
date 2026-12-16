@@ -528,6 +528,20 @@ pub(super) fn scroll_comment_input_into_view(
     }
 }
 
+/// Rows of the window's top line to leave out this frame, given that it
+/// wraps to `rows`. Only a line taller than the window scrolls by rows; the
+/// offset is written back so the mouse and the selection map the same rows
+/// as are drawn, and one left over from another line is dropped.
+pub(super) fn settle_wrap_skip(app: &mut App, rows: usize, viewport_height: usize) -> usize {
+    let skip = if rows > viewport_height {
+        app.diff_state.wrap_skip().min(rows - 1)
+    } else {
+        0
+    };
+    app.diff_state.set_wrap_skip(skip);
+    skip
+}
+
 /// Populates `out` with the visual-row -> annotation-index map for the diff
 /// viewport and returns how many logical lines fit. Reuses the buffer's
 /// capacity to avoid per-frame allocations.
@@ -546,6 +560,10 @@ pub(super) fn populate_row_to_annotation(
         let mut logical_lines_visible = 0;
         for (i, &rows_for_line) in row_heights.iter().enumerate() {
             if visual_rows_used + rows_for_line > viewport_height {
+                if i == 0 {
+                    // Taller than the window: it fills every row.
+                    out.resize(viewport_height, scroll_offset);
+                }
                 break;
             }
             for _ in 0..rows_for_line {
@@ -655,9 +673,14 @@ fn paint_annotation_group(
     }
 
     let row_ranges = app.content_row_char_ranges(content, paint.geom.content_width);
+    let rows_above = if ann_idx == app.diff_state.scroll_offset {
+        app.diff_state.wrap_skip()
+    } else {
+        0
+    };
     for which_row in 0..group_height {
         let (row_char_start, row_char_end) = row_ranges
-            .get(which_row)
+            .get(rows_above + which_row)
             .copied()
             .unwrap_or((total_chars, total_chars));
         let isect_lo = lo.max(row_char_start);

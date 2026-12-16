@@ -497,7 +497,12 @@ pub fn handle_mouse_event(app: &mut App, event: MouseEvent) {
             // (FEAT-0012) or abort an active VisualSelect.
             let scroll_left = matches!(event.kind, MouseEventKind::ScrollLeft);
             let over_diff = app.diff_area.is_some_and(|r| r.contains(pos));
-            if over_diff && matches!(app.input_mode, InputMode::Normal | InputMode::VisualSelect) {
+            if app.input_mode == InputMode::MergeConflict {
+                let cols = WHEEL_COLS as isize;
+                app.merge_pan(if scroll_left { -cols } else { cols });
+            } else if over_diff
+                && matches!(app.input_mode, InputMode::Normal | InputMode::VisualSelect)
+            {
                 if scroll_left {
                     app.scroll_left(WHEEL_COLS);
                 } else {
@@ -2885,6 +2890,8 @@ pub fn handle_merge_conflict_action(app: &mut App, action: Action) {
         Action::HalfPageUp => app.merge_scroll_up(app.merge_half_page()),
         Action::PageDown => app.merge_scroll_down(app.merge_full_page()),
         Action::PageUp => app.merge_scroll_up(app.merge_full_page()),
+        Action::ScrollLeft(n) => app.merge_pan(-isize::try_from(n).unwrap_or(isize::MAX)),
+        Action::ScrollRight(n) => app.merge_pan(isize::try_from(n).unwrap_or(isize::MAX)),
         Action::GoToTop => app.merge_scroll_to_top(),
         Action::GoToBottom => app.merge_scroll_to_bottom(),
         Action::MergeNextConflict => app.merge_next_conflict(),

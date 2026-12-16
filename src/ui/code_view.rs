@@ -18,7 +18,7 @@ use crate::app::{
 };
 use crate::theme::Theme;
 use crate::ui::styles;
-use crate::ui::text_utils::apply_search_highlight_pairs;
+use crate::ui::text_utils::{apply_search_highlight_pairs, wrap_spans};
 use crate::vcs::BlameLine;
 use crate::vcs::git::file_view::LineMark;
 
@@ -109,6 +109,7 @@ pub(super) fn pad_row(
 pub(super) fn render_code_view(frame: &mut Frame, app: &mut App, area: Rect) {
     let highlighter = app.theme.syntax_highlighter();
     let tree_pct = app.file_list_pct;
+    let wrap = app.diff_state.wrap_lines;
     let Some(view) = app.code_view.as_mut() else {
         return;
     };
@@ -179,10 +180,15 @@ pub(super) fn render_code_view(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         Rect::default()
     };
+    let text_width = view.doc.as_ref().map_or(0, |doc| {
+        let width = usize::from(code_text.width);
+        width.saturating_sub(DocGutter::new(view, doc, width).width())
+    });
     view.set_viewports(
         usize::from(tree_list.height),
-        usize::from(code_text.height),
+        (usize::from(code_text.height), text_width),
         usize::from(history_inner.height),
+        wrap,
     );
     if let Some(doc) = view.doc.as_mut() {
         highlight_for_frame(doc, highlighter, usize::from(code_text.height));
@@ -405,6 +411,27 @@ fn doc_title(theme: &Theme, view: &CodeView, doc: &CodeDoc, width: usize) -> Lin
     Line::from(clip(&pairs, 0, width).0)
 }
 
+/// What stands left of the code: the blame cell, the change bar and the
+/// line number, each with the space that follows it.
+struct DocGutter {
+    blame: bool,
+    number: usize,
+}
+
+impl DocGutter {
+    fn new(view: &CodeView, doc: &CodeDoc, pane_width: usize) -> Self {
+        Self {
+            blame: view.show_blame && pane_width >= BLAME_MIN_PANE_WIDTH,
+            number: doc.lines.len().max(100).to_string().len(),
+        }
+    }
+
+    fn width(&self) -> usize {
+        let blame = if self.blame { BLAME_WIDTH + 1 } else { 0 };
+        blame + 1 + self.number + 1
+    }
+}
+
 fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, text: Rect) {
     let focused = view.focus == CodeFocus::Code;
     let title_room = usize::from(rect.width.saturating_sub(2));
@@ -462,83 +489,132 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
     }
 
     let blame = view.doc_blame();
-    let show_blame = view.show_blame && width >= BLAME_MIN_PANE_WIDTH;
+    let gutter = DocGutter::new(view, doc, width);
     let cursor_sha = blame
         .and_then(|b| b.line(doc.cursor))
         .map(|line| line.sha.as_str());
-    let number_width = doc.lines.len().max(100).to_string().len();
-    let gutter = if show_blame { BLAME_WIDTH + 1 } else { 0 } + 1 + number_width + 1;
-    let text_width = width.saturating_sub(gutter);
+    let number_width = gutter.number;
+    let text_width = width.saturating_sub(gutter.width());
+    let wrap = doc.wrap_width > 0;
+    let cut_style = Style::default().fg(theme.diff_hunk_header);
     let search_style = styles::search_match_style(theme);
 
     let top = doc.scroll;
-    let lines: Vec<Line> = (top..doc.lines.len().min(top + usize::from(text.height)))
-        .map(|idx| {
-            let on_cursor = idx == doc.cursor;
-            let row_style = if on_cursor {
-                Style::default().bg(theme.cursor_line_bg)
-            } else {
-                Style::default()
-            };
-            let mut spans: Vec<Span<'static>> = Vec::new();
-            if show_blame {
-                spans.push(blame_cell(
-                    theme,
-                    blame,
-                    idx,
-                    idx == top,
-                    cursor_sha,
-                    row_style,
-                ));
-                spans.push(Span::styled(" ", row_style));
-            }
-            spans.push(mark_cell(theme, doc, idx, row_style));
-            let number_style = if on_cursor {
-                row_style.fg(theme.fg_primary).add_modifier(Modifier::BOLD)
-            } else {
-                row_style.fg(theme.fg_dim)
-            };
-            spans.push(Span::styled(
-                format!("{:>number_width$} ", idx + 1),
-                number_style,
+    let height = usize::from(text.height);
+    let mut rows: Vec<Line> = Vec::with_capacity(height);
+    for idx in top..doc.lines.len() {
+        if rows.len() >= height {
+            break;
+        }
+        let on_cursor = idx == doc.cursor;
+        let row_style = if on_cursor {
+            Style::default().bg(theme.cursor_line_bg)
+        } else {
+            Style::default()
+        };
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        if gutter.blame {
+            spans.push(blame_cell(
+                theme,
+                blame,
+                idx,
+                idx == top,
+                cursor_sha,
+                row_style,
             ));
+            spans.push(Span::styled(" ", row_style));
+        }
+        spans.push(mark_cell(theme, doc, idx, row_style));
+        let number_style = if on_cursor {
+            row_style.fg(theme.fg_primary).add_modifier(Modifier::BOLD)
+        } else {
+            row_style.fg(theme.fg_dim)
+        };
+        spans.push(Span::styled(
+            format!("{:>number_width$}", idx + 1),
+            number_style,
+        ));
+        // `‹` / `›`: the line goes on past that edge, as in the diff.
+        let skip = if idx == top { doc.wrap_skip() } else { 0 };
+        let cut_left = skip > 0 || (doc.h_scroll > 0 && !doc.lines[idx].is_empty());
+        spans.push(if cut_left {
+            Span::styled("\u{2039}", cut_style.patch(row_style))
+        } else {
+            Span::styled(" ", row_style)
+        });
 
-            let plain;
-            let pairs: &[(Style, String)] = match doc.highlighted.get(idx) {
-                Some(Some(spans)) => spans,
-                _ => {
-                    plain = vec![(
-                        Style::default().fg(theme.fg_primary),
-                        doc.lines[idx].clone(),
-                    )];
-                    &plain
-                }
+        let plain;
+        let pairs: &[(Style, String)] = match doc.highlighted.get(idx) {
+            Some(Some(spans)) => spans,
+            _ => {
+                plain = vec![(
+                    Style::default().fg(theme.fg_primary),
+                    doc.lines[idx].clone(),
+                )];
+                &plain
+            }
+        };
+        let matched;
+        let pairs = match view
+            .search
+            .as_ref()
+            .and_then(|pattern| apply_search_highlight_pairs(pairs, pattern, search_style))
+        {
+            Some(with_matches) => {
+                matched = with_matches;
+                &matched[..]
+            }
+            None => pairs,
+        };
+        let on_row = |span: Span<'static>| {
+            // A search match keeps its own background on the cursor row.
+            let style = match span.style.bg {
+                Some(_) => span.style,
+                None => span.style.patch(row_style),
             };
-            let matched;
-            let pairs = match view
-                .search
-                .as_ref()
-                .and_then(|pattern| apply_search_highlight_pairs(pairs, pattern, search_style))
+            Span::styled(span.content, style)
+        };
+        if wrap {
+            let code: Vec<Span<'static>> = pairs
+                .iter()
+                .map(|(style, text)| Span::styled(text.clone(), *style))
+                .collect();
+            // The rows below the line's first one leave the gutter blank
+            // but for the bar of a changed line.
+            let mut below = vec![Span::styled(
+                " ".repeat(if gutter.blame { BLAME_WIDTH + 1 } else { 0 }),
+                row_style,
+            )];
+            below.push(match doc.marks.changed.contains_key(&(idx as u32 + 1)) {
+                true => mark_cell(theme, doc, idx, row_style),
+                false => Span::styled(" ", row_style),
+            });
+            below.push(Span::styled(" ".repeat(number_width + 1), row_style));
+            let room = height - rows.len();
+            for code in wrap_spans(&code, text_width)
+                .into_iter()
+                .skip(skip)
+                .take(room)
             {
-                Some(with_matches) => {
-                    matched = with_matches;
-                    &matched[..]
-                }
-                None => pairs,
-            };
-            let (code, used) = clip(pairs, doc.h_scroll, text_width);
-            spans.extend(code.into_iter().map(|span| {
-                // A search match keeps its own background on the cursor row.
-                let style = match span.style.bg {
-                    Some(_) => span.style,
-                    None => span.style.patch(row_style),
-                };
-                Span::styled(span.content, style)
-            }));
-            pad_row(spans, gutter + used, width, row_style)
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines), text);
+                let mut row = std::mem::replace(&mut spans, below.clone());
+                let used: usize = code.iter().map(|span| span.content.width()).sum();
+                row.extend(code.into_iter().map(on_row));
+                rows.push(pad_row(row, gutter.width() + used, width, row_style));
+            }
+            continue;
+        }
+        let cut_right = doc.lines[idx].width() > doc.h_scroll + text_width;
+        let shown = text_width.saturating_sub(usize::from(cut_right));
+        let (code, mut used) = clip(pairs, doc.h_scroll, shown);
+        spans.extend(code.into_iter().map(on_row));
+        if cut_right && text_width > 0 {
+            spans.push(Span::styled(" ".repeat(shown - used), row_style));
+            spans.push(Span::styled("\u{203a}", cut_style.patch(row_style)));
+            used = text_width;
+        }
+        rows.push(pad_row(spans, gutter.width() + used, width, row_style));
+    }
+    frame.render_widget(Paragraph::new(rows), text);
     render_details(frame, theme, view, doc, details);
 }
 

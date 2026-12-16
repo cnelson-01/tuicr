@@ -22,13 +22,35 @@ use crate::ui::diff_view::{
     cursor_indicator, cursor_indicator_spaced, diff_stat_title, hunk_header_text_and_style,
     paint_cursor_line_highlight, paint_unified_diff_rows_with, paint_visual_selection_overlay,
     populate_row_to_annotation, push_comment_bar, render_expander_line, render_hidden_lines,
-    scroll_comment_input_into_view, skip_comment_box, unified_line_bg_style,
+    scroll_comment_input_into_view, settle_wrap_skip, skip_comment_box, unified_line_bg_style,
 };
 use crate::ui::styles;
 use crate::ui::text_utils::wrap_spans_hanging;
 use crate::vcs::git::calculate_gap;
 
 const GUTTER_SPANS: usize = 3;
+
+/// Drop the first `skip` rows of a wrapped line. With a gutter
+/// (`content_start` spans), the row left on top takes it over, so the line
+/// number and the cursor stay on screen while the line scrolls under them.
+fn drop_rows_above<'a>(rows: &mut Vec<Vec<Span<'a>>>, skip: usize, content_start: Option<usize>) {
+    if skip == 0 || skip >= rows.len() {
+        return;
+    }
+    let first = rows.drain(..skip).next().unwrap_or_default();
+    let Some(gutter) = content_start.and_then(|start| first.get(..start)) else {
+        return;
+    };
+    // Continuation rows open with one blank span as wide as the gutter.
+    let width: usize = gutter.iter().map(|span| span.content.width()).sum();
+    let top = &mut rows[0];
+    if top
+        .first()
+        .is_some_and(|blank| blank.content.width() == width && blank.content.trim().is_empty())
+    {
+        top.splice(0..1, gutter.iter().cloned());
+    }
+}
 
 fn unified_row_height(
     lines: &[Line],
@@ -1318,16 +1340,18 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
     // Single pass: wrap each logical line once, producing both the visual
     // rows to render and the per-line height used by every row-mapping
     // consumer below, so the two can't disagree.
+    let mut wrap_skip = 0;
     let (row_heights, wrapped_lines): (Vec<usize>, Option<Vec<Line>>) =
         if wrap && viewport_width > 0 {
             let mut heights = Vec::with_capacity(visible_lines_unscrolled_for_bg.len());
             let mut out: Vec<Line> = Vec::new();
             for (i, line) in visible_lines_unscrolled_for_bg.iter().enumerate() {
-                let rows = wrap_spans_hanging(
-                    &line.spans,
-                    content_start(scroll_offset + i),
-                    viewport_width,
-                );
+                let start = content_start(scroll_offset + i);
+                let mut rows = wrap_spans_hanging(&line.spans, start, viewport_width);
+                if i == 0 {
+                    wrap_skip = settle_wrap_skip(app, rows.len(), inner.height as usize);
+                    drop_rows_above(&mut rows, wrap_skip, start);
+                }
                 heights.push(rows.len());
                 out.extend(rows.into_iter().map(Line::from));
             }
@@ -1359,6 +1383,10 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
     // `‹` / `›` markers, painted after the paragraph.
     let gutter = crate::app::unified_gutter(lw) as usize;
     let mut clip_marks: Vec<(u16, bool, bool)> = Vec::new();
+    if wrap_skip > 0 && content_start(scroll_offset).is_some() {
+        // The same cue for a wrapped line whose start is above the window.
+        clip_marks.push((0, true, false));
+    }
     let visible_lines: Vec<Line> = match wrapped_lines {
         Some(out) => out,
         None => visible_lines_unscrolled

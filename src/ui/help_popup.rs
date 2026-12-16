@@ -150,11 +150,15 @@ fn start_here_lines(leader: char) -> Vec<Line<'static>> {
         ),
         row(
             "zH zL".to_string(),
-            "Pan half a column left / right (lines don't wrap; `:wrap` toggles)",
+            "Pan half a column left / right (also in the code view)",
         ),
         row(
             "zs ze".to_string(),
             "Pan to the line start / to the end of the longest line",
+        ),
+        row(
+            "zw".to_string(),
+            "Wrap long lines, or go back to panning them (also `:wrap`, and in the code view)",
         ),
         Line::from(""),
     ]
@@ -1168,6 +1172,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                "  h / l     ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Pan long lines, all three panes together"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  u         ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -1547,7 +1558,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 "  :wrap     ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Toggle line wrap in diff view"),
+            Span::raw("Toggle line wrap in the diff and the code view (also `zw`)"),
         ]),
         Line::from(vec![
             Span::styled(

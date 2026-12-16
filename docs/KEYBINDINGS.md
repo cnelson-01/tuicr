@@ -28,6 +28,7 @@ width, and always ends with `^p actions`.
 | `l` / `→` | Scroll right |
 | `zH` / `zL` | Pan half a column left / right |
 | `zs` / `ze` | Pan to the line start / to the end of the longest line on screen |
+| `zw` | Wrap long lines, or go back to panning them (also `:wrap`) |
 | `Ctrl-d` / `Ctrl-u` | Half page down / up |
 | `Ctrl-f` / `Ctrl-b` | Full page down / up |
 | `g` / `G` | Go to first / last file |
@@ -71,6 +72,13 @@ Long lines don't wrap by default. Both side-by-side columns pan together
 (`h` / `l`, `zH` / `zL`, `zs` / `ze`, or a horizontal trackpad swipe). A `›` at
 a column's right edge means the line continues past it, and a `‹` in the
 gutter means text has scrolled off the left. File and hunk headers stay put.
+
+`zw` wraps them instead, and `zw` again goes back to panning; the cursor line
+stays where it is on the screen. `wrap = true` in the config starts that way.
+A wrapped line can be taller than the window (a minified file, a long JSON
+row). `j` / `k`, `Ctrl-e` / `Ctrl-y`, the paging keys and the wheel then move
+through it row by row before they go on to the next line. While its start is
+above the window, its line number stays on the top row with a `‹` beside it.
 
 In side-by-side view a change is coloured by what happened to the line. A
 removed line and the line that replaced it share one colour on both sides
@@ -452,8 +460,8 @@ being typed starts with a dot.
 | `:comments unresolved` | Show unresolved remote comments (PR mode, default) |
 | `:comments all` | Show all remote comments including resolved and outdated |
 | `:comments hide` | Hide remote comments in PR mode |
-| `:set wrap` | Enable line wrap in diff view (off by default: long lines pan, and `‹` / `›` mark the clipped edges) |
-| `:set wrap!` (`:wrap`) | Toggle line wrap in diff view |
+| `:set wrap` | Enable line wrap in the diff and the [code view](#code-view) (off by default: long lines pan, and `‹` / `›` mark the clipped edges) |
+| `:set wrap!` (`:wrap`) | Toggle line wrap (also `zw`) |
 | `:set split N` | Old side's share of the side-by-side width (15–85%); bare `:set split` resets to 50 |
 | `:set treewidth N` | File tree width (8–60%) |
 | `:zen` | Toggle zen mode (diff only) |
@@ -621,7 +629,8 @@ A jump is anything that moves you somewhere else: opening a file, showing anothe
 | `j` / `k`, arrows, `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b`, `Space` | Move the cursor; page |
 | `gg` / `G`, `{N}G`, `:N` | Top / bottom / line N |
 | `Ctrl-e` / `Ctrl-y`, `zz` / `zt` / `zb` | Scroll without moving the cursor; put the cursor line at the centre / top / bottom |
-| `h` / `l`, `←` / `→` | Pan long lines |
+| `h` / `l`, `←` / `→` | Pan long lines; `zH` / `zL` by half the width, `zs` / `ze` to the start / to the end of the longest line. `‹` and `›` mark the clipped edges |
+| `zw` | Wrap long lines, or go back to panning them (the same setting as in the diff) |
 | `Enter` | Show the file as of the commit that last changed the cursor line, with that commit's lines marked. The cursor stays on the same line of code |
 | `p` | Show the file as it was before that commit: one step further back in the line's story. Press it again to keep going |
 | `o` | Load the line's commit as the review (leaves the code view) |
@@ -1163,6 +1172,7 @@ unresolved conflicts are written back with their original markers.
 | Key | Action |
 |-----|--------|
 | `j` / `k` | Scroll |
+| `h` / `l`, `←` / `→` | Pan long lines, all three panes together; `‹` and `›` mark the clipped edges |
 | `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b` | Half-page / full-page scroll |
 | `g` / `G` | Top / bottom |
 | `n` / `N` (or `]` / `[`) | Next / previous conflict |

@@ -26,7 +26,7 @@ use super::{App, DiffSource, FileTreeItem, FocusedPanel, InputMode};
 use crate::editor::EditorTarget;
 use crate::model::{DiffFile, LineOrigin, LineSide};
 use crate::syntax::{FileHighlightCursor, HighlightedSpans, SyntaxHighlighter};
-use crate::ui::text_utils::SearchPattern;
+use crate::ui::text_utils::{SearchPattern, wrapped_row_char_ranges};
 use crate::vcs::BlameLine;
 use crate::vcs::git::file_view::{self, FileContent, FileRevision, LineMark, LineMarks};
 use crate::vcs::traits::VcsType;
@@ -130,6 +130,9 @@ pub struct CodeDoc {
     pub h_scroll: usize,
     /// Width in columns of the widest line.
     pub max_width: usize,
+    /// Columns lines wrap at; 0 while they pan instead.
+    pub wrap_width: usize,
+    wrap_skip: (usize, usize),
     pub marks: LineMarks,
     mark_stops: Vec<u32>,
     /// Whose changes the marks show: `this review`, `uncommitted`, a short
@@ -207,6 +210,8 @@ impl CodeDoc {
             scroll: 0,
             h_scroll: 0,
             max_width,
+            wrap_width: 0,
+            wrap_skip: (0, 0),
             marks: LineMarks::default(),
             mark_stops: Vec::new(),
             marks_label: String::new(),
@@ -256,18 +261,125 @@ impl CodeDoc {
         self.lines.len().saturating_sub(1)
     }
 
+    /// Rows line `idx` takes in the window.
+    pub(crate) fn rows(&self, idx: usize) -> usize {
+        match self.lines.get(idx) {
+            // A character is never wider than its bytes, so a line of few
+            // enough bytes fits without measuring it.
+            Some(line) if self.wrap_width > 0 && line.len() > self.wrap_width => {
+                wrapped_row_char_ranges(line, self.wrap_width).len()
+            }
+            _ => 1,
+        }
+    }
+
+    /// Rows of the top line scrolled off above the window: a wrapped line
+    /// taller than the window scrolls by rows.
+    pub(crate) fn wrap_skip(&self) -> usize {
+        let (line, rows) = self.wrap_skip;
+        if self.wrap_width > 0 && line == self.scroll {
+            rows
+        } else {
+            0
+        }
+    }
+
+    fn set_wrap_skip(&mut self, rows: usize) {
+        self.wrap_skip = (self.scroll, rows);
+    }
+
+    fn is_tall(&self, idx: usize, height: usize) -> bool {
+        self.wrap_width > 0 && self.rows(idx) > height
+    }
+
+    /// Scroll `rows` rows inside the cursor's line when it is taller than
+    /// the window and has more to show that way.
+    fn scroll_in_tall_line(&mut self, rows: usize, down: bool, height: usize) -> bool {
+        if !self.is_tall(self.cursor, height) {
+            return false;
+        }
+        if self.scroll != self.cursor {
+            if down {
+                self.scroll = self.cursor;
+                self.set_wrap_skip(0);
+            }
+            return down;
+        }
+        let skip = self.wrap_skip();
+        let last = self.rows(self.cursor) - height;
+        if if down { skip >= last } else { skip == 0 } {
+            return false;
+        }
+        self.set_wrap_skip(if down {
+            skip.saturating_add(rows).min(last)
+        } else {
+            skip.saturating_sub(rows)
+        });
+        true
+    }
+
+    /// Put the end of the cursor's line in the window when the line is
+    /// taller than that: where a motion coming from below enters it.
+    fn show_tall_line_tail(&mut self, height: usize) {
+        if self.is_tall(self.cursor, height) {
+            self.scroll = self.cursor;
+            self.set_wrap_skip(self.rows(self.cursor) - height);
+        }
+    }
+
+    /// The first line of a window with at most `budget` rows above `line`.
+    fn top_above(&self, line: usize, budget: usize) -> usize {
+        let mut top = line;
+        let mut used = 0;
+        while top > 0 {
+            used += self.rows(top - 1);
+            if used > budget {
+                break;
+            }
+            top -= 1;
+        }
+        top
+    }
+
+    /// The first line of a window that ends with `line`.
+    fn top_for_bottom(&self, line: usize, height: usize) -> usize {
+        self.top_above(line, height.saturating_sub(self.rows(line)))
+    }
+
+    /// The last line the window shows in full, or its first line.
+    fn last_shown(&self, height: usize) -> usize {
+        let mut used = self.rows(self.scroll).saturating_sub(self.wrap_skip());
+        let mut line = self.scroll;
+        while line < self.last_line() {
+            used += self.rows(line + 1);
+            if used > height {
+                break;
+            }
+            line += 1;
+        }
+        line
+    }
+
+    fn max_scroll(&self, height: usize) -> usize {
+        self.top_for_bottom(self.last_line(), height)
+    }
+
     /// Keep the cursor inside the file and the window around the cursor.
     fn settle(&mut self, height: usize) {
         self.cursor = self.cursor.min(self.last_line());
         let height = height.max(1);
         let margin = SCROLL_MARGIN.min(height.saturating_sub(1) / 2);
-        if self.cursor < self.scroll + margin {
+        // Inside a tall line there is no margin to keep above the cursor.
+        let inside = self.cursor == self.scroll && self.wrap_skip() > 0;
+        if !inside && self.cursor < self.scroll + margin {
             self.scroll = self.cursor.saturating_sub(margin);
         }
-        if self.cursor + margin + 1 > self.scroll + height {
-            self.scroll = self.cursor + margin + 1 - height;
+        let bottom = (self.cursor + margin).min(self.last_line());
+        if bottom > self.last_shown(height) {
+            let top = self.top_for_bottom(bottom, height).min(self.cursor);
+            self.scroll = self.scroll.max(top);
         }
-        self.scroll = self.scroll.min(self.lines.len().saturating_sub(height));
+        self.scroll = self.scroll.min(self.max_scroll(height));
     }
 
     /// Keep the cursor on screen without re-applying the margin, so a
@@ -278,30 +390,152 @@ impl CodeDoc {
         if self.cursor < self.scroll {
             self.scroll = self.cursor;
         }
-        if self.cursor >= self.scroll + height {
-            self.scroll = self.cursor + 1 - height;
+        if self.cursor > self.last_shown(height) {
+            self.scroll = self.top_for_bottom(self.cursor, height);
         }
-        self.scroll = self.scroll.min(self.lines.len().saturating_sub(height));
+        self.scroll = self.scroll.min(self.max_scroll(height));
+        // Drop an offset left over from another line or another width.
+        let skip = if self.is_tall(self.scroll, height) {
+            self.wrap_skip().min(self.rows(self.scroll) - 1)
+        } else {
+            0
+        };
+        self.set_wrap_skip(skip);
     }
 
     fn recenter(&mut self, height: usize, how: Recenter) {
         let height = height.max(1);
         self.scroll = match how {
             Recenter::Top => self.cursor,
-            Recenter::Center => self.cursor.saturating_sub(height / 2),
-            Recenter::Bottom => (self.cursor + 1).saturating_sub(height),
+            Recenter::Center => {
+                let room = height.saturating_sub(self.rows(self.cursor));
+                self.top_above(self.cursor, (height / 2).min(room))
+            }
+            Recenter::Bottom => self.top_for_bottom(self.cursor, height),
         };
-        self.scroll = self.scroll.min(self.lines.len().saturating_sub(height));
+        self.scroll = self.scroll.min(self.max_scroll(height));
+        self.set_wrap_skip(0);
     }
 
     fn go_to(&mut self, line: usize, height: usize) {
         self.cursor = line.min(self.last_line());
-        let visible = self.cursor >= self.scroll && self.cursor < self.scroll + height.max(1);
+        let visible = self.cursor >= self.scroll && self.cursor <= self.last_shown(height.max(1));
         if visible {
             self.settle(height);
         } else {
             self.recenter(height, Recenter::Center);
         }
+    }
+
+    /// Move the cursor `delta` lines; a plain `j` / `k` first reads through
+    /// a wrapped line that is taller than the window.
+    fn move_cursor(&mut self, delta: isize, height: usize) {
+        let height = height.max(1);
+        if delta.abs() == 1 && self.scroll_in_tall_line(1, delta > 0, height) {
+            return;
+        }
+        let before = self.cursor;
+        self.cursor = self
+            .cursor
+            .saturating_add_signed(delta)
+            .min(self.last_line());
+        self.settle(height);
+        if delta == -1 && self.cursor != before {
+            self.show_tall_line_tail(height);
+        }
+    }
+
+    /// Move the cursor over `rows` rows of wrapped text, stopping at a line
+    /// taller than the window so a page never steps over part of it.
+    fn move_rows(&mut self, rows: usize, down: bool, height: usize) {
+        let height = height.max(1);
+        if self.scroll_in_tall_line(rows, down, height) {
+            return;
+        }
+        let before = self.cursor;
+        let mut used = 0;
+        loop {
+            let next = if down {
+                self.cursor + 1
+            } else {
+                self.cursor.wrapping_sub(1)
+            };
+            if next >= self.lines.len() {
+                break;
+            }
+            let taken = self.rows(next);
+            if used > 0 && used + taken > rows {
+                break;
+            }
+            used += taken;
+            self.cursor = next;
+            if used >= rows || taken > height {
+                break;
+            }
+        }
+        self.settle(height);
+        if !down && self.cursor != before {
+            self.show_tall_line_tail(height);
+        }
+    }
+
+    /// Move the window `delta` rows, dragging the cursor only when it would
+    /// leave it. Lines move whole, except ones taller than the window.
+    fn scroll_window(&mut self, delta: isize, height: usize) {
+        let height = height.max(1);
+        let max = self.max_scroll(height);
+        let rows = delta.unsigned_abs();
+        let top = self.scroll;
+        let skip = self.wrap_skip();
+        if delta > 0 {
+            if self.is_tall(top, height) && top >= max {
+                self.set_wrap_skip((skip + rows).min(self.rows(top) - height));
+            } else if self.is_tall(top, height) && skip + rows < self.rows(top) {
+                self.set_wrap_skip(skip + rows);
+            } else if self.is_tall(top, height) {
+                self.scroll = top + 1;
+            } else {
+                let target = top.saturating_add(rows).min(max);
+                self.scroll = (top + 1..target)
+                    .find(|&line| self.is_tall(line, height))
+                    .unwrap_or(target);
+            }
+        } else if skip > 0 {
+            self.set_wrap_skip(skip.saturating_sub(rows));
+        } else {
+            let target = top.saturating_sub(rows);
+            let tall = (target..top).rev().find(|&line| self.is_tall(line, height));
+            self.scroll = tall.unwrap_or(target);
+            if let Some(tall) = tall {
+                let shown = rows - (top - 1 - tall);
+                self.set_wrap_skip(self.rows(tall).saturating_sub(shown));
+            }
+        }
+        // The margin does not apply at the two ends of the file.
+        let margin = SCROLL_MARGIN.min(height.saturating_sub(1) / 2);
+        let bottom = self.last_shown(height);
+        let low = if self.scroll == 0 {
+            0
+        } else {
+            (self.scroll + margin).min(bottom)
+        };
+        let high = if self.scroll >= max {
+            self.last_line()
+        } else {
+            bottom.saturating_sub(margin).max(self.scroll)
+        };
+        self.cursor = self.cursor.clamp(low.min(high), high.max(low));
+    }
+
+    /// The line drawn `offset` rows below the top of the window.
+    fn line_at_row(&self, offset: usize) -> usize {
+        let mut left = offset + self.wrap_skip();
+        let mut line = self.scroll;
+        while line < self.last_line() && left >= self.rows(line) {
+            left -= self.rows(line);
+            line += 1;
+        }
+        line
     }
 }
 
@@ -671,6 +905,8 @@ pub struct CodeView {
     pub code_area: Rect,
     pub history_area: Rect,
     pub code_height: usize,
+    /// Columns of code the editor shows beside its gutter.
+    pub text_width: usize,
 }
 
 fn short_sha(sha: &str) -> String {
@@ -764,17 +1000,29 @@ impl CodeView {
             code_area: Rect::default(),
             history_area: Rect::default(),
             code_height: 20,
+            text_width: 0,
         }
     }
 
     /// The rows each pane has in the frame being drawn. Scroll positions
     /// are fitted to them here, so a resize never leaves a cursor off
     /// screen.
-    pub(crate) fn set_viewports(&mut self, tree: usize, code: usize, history: usize) {
+    pub(crate) fn set_viewports(
+        &mut self,
+        tree: usize,
+        (code, text_width): (usize, usize),
+        history: usize,
+        wrap: bool,
+    ) {
         self.tree.height = tree.max(1);
         self.tree.settle();
         self.code_height = code.max(1);
+        self.text_width = text_width;
         if let Some(doc) = self.doc.as_mut() {
+            doc.wrap_width = if wrap { text_width } else { 0 };
+            if wrap {
+                doc.h_scroll = 0;
+            }
             doc.keep_cursor_on_screen(self.code_height);
         }
         self.history.height = history.max(1);
@@ -1288,6 +1536,7 @@ impl App {
         };
         let mut doc = CodeDoc::load(&cv.root, highlighter, show.path.clone(), show.revision);
         let height = cv.code_height;
+        doc.wrap_width = cv.doc.as_ref().map_or(0, |doc| doc.wrap_width);
         if let Some(line) = show.line {
             doc.go_to(line, height);
         }
@@ -1558,9 +1807,7 @@ impl App {
             }
             CodeFocus::Code => {
                 if let Some(doc) = cv.doc.as_mut() {
-                    let last = doc.last_line() as isize;
-                    doc.cursor = (doc.cursor as isize + delta).clamp(0, last.max(0)) as usize;
-                    doc.settle(cv.code_height);
+                    doc.move_cursor(delta, cv.code_height);
                 }
             }
         }
@@ -1576,7 +1823,16 @@ impl App {
 
     pub fn code_view_page(&mut self, down: bool, half: bool) {
         let rows = self.code_view_page_rows().max(2);
-        let n = if half { rows / 2 } else { rows - 1 } as isize;
+        let n = if half { rows / 2 } else { rows - 1 };
+        if let Some(cv) = self.code_view.as_mut()
+            && cv.focus == CodeFocus::Code
+            && let Some(doc) = cv.doc.as_mut()
+            && doc.wrap_width > 0
+        {
+            doc.move_rows(n, down, cv.code_height);
+            return;
+        }
+        let n = n as isize;
         self.code_view_move(if down { n } else { -n });
     }
 
@@ -1593,6 +1849,13 @@ impl App {
         } else {
             isize::MIN / 2
         });
+        if bottom
+            && let Some(cv) = self.code_view.as_mut()
+            && cv.focus == CodeFocus::Code
+            && let Some(doc) = cv.doc.as_mut()
+        {
+            doc.show_tall_line_tail(cv.code_height);
+        }
     }
 
     /// `{N}G` / `:N`: go to line `line` (1-based) of the file.
@@ -1638,22 +1901,8 @@ impl App {
                 cv.history.settle();
             }
             CodeFocus::Code => {
-                let height = cv.code_height.max(1);
                 if let Some(doc) = cv.doc.as_mut() {
-                    let max = doc.lines.len().saturating_sub(height) as isize;
-                    doc.scroll = (doc.scroll as isize + delta).clamp(0, max.max(0)) as usize;
-                    let margin = SCROLL_MARGIN.min(height.saturating_sub(1) / 2);
-                    let low = doc.scroll + margin;
-                    let high = (doc.scroll + height).saturating_sub(margin + 1);
-                    // The margin does not apply at the two ends of the file.
-                    let low = if doc.scroll == 0 { 0 } else { low };
-                    let high = if doc.scroll as isize >= max {
-                        doc.last_line()
-                    } else {
-                        high
-                    };
-                    doc.cursor = doc.cursor.clamp(low.min(high), high.max(low));
-                    doc.cursor = doc.cursor.min(doc.last_line());
+                    doc.scroll_window(delta, cv.code_height);
                 }
             }
         }
@@ -1661,11 +1910,48 @@ impl App {
 
     /// `h` / `l` in the editor: pan sideways.
     pub fn code_view_pan(&mut self, delta: isize) {
-        let Some(doc) = self.code_view.as_mut().and_then(|cv| cv.doc.as_mut()) else {
+        let Some(cv) = self.code_view.as_mut() else {
             return;
         };
-        let max = doc.max_width.saturating_sub(8) as isize;
-        doc.h_scroll = (doc.h_scroll as isize + delta).clamp(0, max.max(0)) as usize;
+        let room = cv.text_width;
+        let Some(doc) = cv.doc.as_mut() else {
+            return;
+        };
+        if doc.wrap_width > 0 {
+            self.set_message("Wrap is on \u{00b7} zw to pan instead");
+            return;
+        }
+        let max = doc.max_width.saturating_sub(room);
+        doc.h_scroll = doc.h_scroll.saturating_add_signed(delta).min(max);
+    }
+
+    /// `zH` / `zL` in the editor: pan half its width.
+    pub fn code_view_pan_half(&mut self, right: bool) {
+        let half = self
+            .code_view
+            .as_ref()
+            .map_or(1, |cv| (cv.text_width / 2).max(1)) as isize;
+        self.code_view_pan(if right { half } else { -half });
+    }
+
+    /// `zs` / `ze` in the editor: pan to the start of the lines, or to the
+    /// end of the longest one on screen.
+    pub fn code_view_pan_edge(&mut self, end: bool) {
+        let Some(cv) = self.code_view.as_mut() else {
+            return;
+        };
+        let (room, height) = (cv.text_width, cv.code_height);
+        let Some(doc) = cv.doc.as_mut().filter(|doc| doc.wrap_width == 0) else {
+            return;
+        };
+        doc.h_scroll = if end {
+            let shown = doc.scroll..=doc.last_shown(height);
+            let longest = doc.lines.get(shown).unwrap_or_default();
+            let width = longest.iter().map(|line| line.width()).max().unwrap_or(0);
+            width.saturating_sub(room)
+        } else {
+            0
+        };
     }
 
     /// `zz` / `zt` / `zb`.
@@ -2440,7 +2726,7 @@ impl App {
             }
             CodeFocus::Code => {
                 if let Some(doc) = cv.doc.as_mut() {
-                    doc.cursor = (doc.scroll + offset).min(doc.last_line());
+                    doc.cursor = doc.line_at_row(offset);
                 }
             }
         }

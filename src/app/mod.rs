@@ -761,8 +761,12 @@ pub struct MergeView {
     /// Index of the focused conflict within the current file.
     pub current_conflict: usize,
     pub scroll_offset: usize,
+    /// Columns the panes are panned by; all three move together.
+    pub scroll_x: usize,
     /// Body rows available, refreshed each render.
     pub viewport_height: usize,
+    /// Columns of code one pane shows, refreshed each render.
+    pub text_width: usize,
     /// Mode restored when the user leaves with Esc.
     pub return_mode: InputMode,
     /// First Esc with unsaved resolutions arms a discard warning; the
@@ -787,6 +791,30 @@ impl MergeView {
             .map(MergeFileState::display_row_count)
             .unwrap_or(0);
         total.saturating_sub(self.viewport_height.max(1))
+    }
+
+    /// Columns the panes can pan before the longest line's end shows.
+    pub(crate) fn max_pan(&self) -> usize {
+        use unicode_width::UnicodeWidthStr;
+        let widest = |lines: &[String]| {
+            lines
+                .iter()
+                .map(|line| crate::vcs::tabify(line).width())
+                .max()
+                .unwrap_or(0)
+        };
+        self.current_file_state()
+            .into_iter()
+            .flat_map(|file| &file.file.segments)
+            .map(|segment| match segment {
+                crate::vcs::ConflictSegment::Common(lines) => widest(lines),
+                crate::vcs::ConflictSegment::Conflict(block) => {
+                    widest(&block.ours).max(widest(&block.theirs))
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(self.text_width)
     }
 
     fn scroll_to_current_conflict(&mut self) {
@@ -2076,9 +2104,28 @@ pub struct DiffState {
     /// Number of logical lines that fit in the viewport (set during render).
     /// When wrapping is enabled, this accounts for lines expanding to multiple visual rows.
     pub visible_line_count: usize,
+    /// A wrapped line taller than the window scrolls by rows: the line and
+    /// how many of its rows are above the window. Only meaningful while that
+    /// line is the top one, so whatever moves `scroll_offset` drops it.
+    wrap_skip: (usize, usize),
 }
 
 impl DiffState {
+    /// Rows of the top line scrolled off above the window.
+    pub fn wrap_skip(&self) -> usize {
+        let (line, rows) = self.wrap_skip;
+        if self.wrap_lines && line == self.scroll_offset {
+            rows
+        } else {
+            0
+        }
+    }
+
+    /// Scroll `rows` rows into the top line.
+    pub fn set_wrap_skip(&mut self, rows: usize) {
+        self.wrap_skip = (self.scroll_offset, rows);
+    }
+
     /// Number of logical lines that fit in the viewport. Uses the render-computed
     /// `visible_line_count` (which accounts for line wrapping), falling back to
     /// `viewport_height` before the first render.

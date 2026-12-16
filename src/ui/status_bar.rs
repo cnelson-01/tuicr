@@ -627,6 +627,7 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
                 hint("]/[ hunk"),
                 hint("}/{ file"),
                 hint("h/l pan"),
+                hint("zw wrap"),
                 hint("c comment"),
             ]);
             hints.extend(code_intelligence_hints(app, &leader));
@@ -759,6 +760,7 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
             hint("o/t/b take"),
             hint("u undo"),
             hint("w write"),
+            hint("h/l pan"),
             pinned("esc back"),
         ],
         InputMode::RebaseEditor => vec![
@@ -817,6 +819,7 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
                 hint("]/[ change"),
                 hint("}/{ review file"),
                 hint("f go to file"),
+                hint("zw wrap"),
                 hint("e edit"),
                 hint("w review's version"),
                 actions(),

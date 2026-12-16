@@ -879,7 +879,9 @@ impl App {
             current_file: 0,
             current_conflict: 0,
             scroll_offset: 0,
+            scroll_x: 0,
             viewport_height: 0,
+            text_width: 0,
             return_mode,
             discard_armed: false,
             ours_label: info.ours_label,
@@ -944,6 +946,16 @@ impl App {
     pub fn merge_scroll_up(&mut self, n: usize) {
         if let Some(view) = self.merge_view.as_mut() {
             view.scroll_offset = view.scroll_offset.saturating_sub(n);
+        }
+    }
+
+    /// `h` / `l`: pan the three panes together.
+    pub fn merge_pan(&mut self, delta: isize) {
+        if let Some(view) = self.merge_view.as_mut() {
+            view.scroll_x = view
+                .scroll_x
+                .saturating_add_signed(delta)
+                .min(view.max_pan());
         }
     }
 
@@ -1014,6 +1026,7 @@ impl App {
             view.current_file += 1;
             view.current_conflict = 0;
             view.scroll_offset = 0;
+            view.scroll_x = 0;
             view.scroll_to_current_conflict();
         }
     }
@@ -1025,6 +1038,7 @@ impl App {
             view.current_file -= 1;
             view.current_conflict = 0;
             view.scroll_offset = 0;
+            view.scroll_x = 0;
             view.scroll_to_current_conflict();
         }
     }

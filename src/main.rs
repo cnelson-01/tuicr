@@ -785,6 +785,19 @@ fn main() -> anyhow::Result<()> {
                                 crossterm::event::KeyCode::Char('b') => {
                                     app.code_view_recenter(app::Recenter::Bottom)
                                 }
+                                crossterm::event::KeyCode::Char('H') => {
+                                    app.code_view_pan_half(false)
+                                }
+                                crossterm::event::KeyCode::Char('L') => {
+                                    app.code_view_pan_half(true)
+                                }
+                                crossterm::event::KeyCode::Char('s') => {
+                                    app.code_view_pan_edge(false)
+                                }
+                                crossterm::event::KeyCode::Char('e') => {
+                                    app.code_view_pan_edge(true)
+                                }
+                                crossterm::event::KeyCode::Char('w') => app.toggle_diff_wrap(),
                                 _ => {}
                             }
                             continue;
@@ -818,6 +831,10 @@ fn main() -> anyhow::Result<()> {
                             }
                             crossterm::event::KeyCode::Char('e') => {
                                 app.pan_end();
+                                continue;
+                            }
+                            crossterm::event::KeyCode::Char('w') => {
+                                app.toggle_diff_wrap();
                                 continue;
                             }
                             _ => {} // Fall through to normal handling

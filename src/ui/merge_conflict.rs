@@ -16,8 +16,11 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::app::{App, MergeFileState, MergeView};
 use crate::theme::Theme;
+use crate::ui::code_view::clip;
 use crate::ui::status_bar;
 use crate::ui::styles;
 use crate::ui::text_utils::truncate_or_pad;
@@ -43,6 +46,9 @@ pub(super) fn render_merge_conflict(frame: &mut Frame, app: &mut App) {
     let body_inner_height = (chunks[1].height.saturating_sub(2)).saturating_sub(1) as usize;
     if let Some(view) = app.merge_view.as_mut() {
         view.viewport_height = body_inner_height;
+        let pane = pane_width(chunks[1].width.saturating_sub(2) as usize);
+        view.text_width = pane.saturating_sub(LINENO_WIDTH + 1);
+        view.scroll_x = view.scroll_x.min(view.max_pan());
     }
 
     let theme = &app.theme;
@@ -90,7 +96,7 @@ pub(super) fn render_merge_conflict(frame: &mut Frame, app: &mut App) {
         view.current_conflict,
         theme,
         pane_width,
-        view.scroll_offset,
+        (view.scroll_offset, view.scroll_x),
         body_height,
     );
     lines.extend(rows);
@@ -185,7 +191,7 @@ fn build_rows<'a>(
     current_conflict: usize,
     theme: &Theme,
     pane_width: usize,
-    scroll_offset: usize,
+    (scroll_offset, scroll_x): (usize, usize),
     height: usize,
 ) -> Vec<Line<'a>> {
     if let Some(err) = &file.load_error {
@@ -221,11 +227,11 @@ fn build_rows<'a>(
                     if row_idx >= scroll_offset && row_idx < window_end {
                         let text_style = Style::default().fg(theme.fg_primary);
                         rows.push(Line::from(vec![
-                            side_span(line, Some(ours_lineno), pane_width, text_style),
+                            side_span(line, Some(ours_lineno), pane_width, scroll_x, text_style),
                             Span::styled(DIVIDER, divider_style),
-                            side_span(line, Some(result_lineno), pane_width, text_style),
+                            side_span(line, Some(result_lineno), pane_width, scroll_x, text_style),
                             Span::styled(DIVIDER, divider_style),
-                            side_span(line, Some(theirs_lineno), pane_width, text_style),
+                            side_span(line, Some(theirs_lineno), pane_width, scroll_x, text_style),
                         ]));
                     }
                     ours_lineno += 1;
@@ -275,9 +281,13 @@ fn build_rows<'a>(
                 for i in 0..body_len {
                     if row_idx >= scroll_offset && row_idx < window_end {
                         let left = match block.ours.get(i) {
-                            Some(line) => {
-                                side_span(line, Some(ours_lineno + i), pane_width, ours_style)
-                            }
+                            Some(line) => side_span(
+                                line,
+                                Some(ours_lineno + i),
+                                pane_width,
+                                scroll_x,
+                                ours_style,
+                            ),
                             None => Span::raw(" ".repeat(pane_width)),
                         };
                         let middle = match &result_lines {
@@ -286,6 +296,7 @@ fn build_rows<'a>(
                                     line,
                                     Some(result_lineno + i),
                                     pane_width,
+                                    scroll_x,
                                     result_style,
                                 ),
                                 None => Span::raw(" ".repeat(pane_width)),
@@ -294,6 +305,7 @@ fn build_rows<'a>(
                                 "\u{2039}unresolved \u{2014} o/t/b to pick\u{203a}",
                                 None,
                                 pane_width,
+                                0,
                                 Style::default()
                                     .fg(theme.fg_dim)
                                     .add_modifier(Modifier::ITALIC),
@@ -301,9 +313,13 @@ fn build_rows<'a>(
                             None => Span::raw(" ".repeat(pane_width)),
                         };
                         let right = match block.theirs.get(i) {
-                            Some(line) => {
-                                side_span(line, Some(theirs_lineno + i), pane_width, theirs_style)
-                            }
+                            Some(line) => side_span(
+                                line,
+                                Some(theirs_lineno + i),
+                                pane_width,
+                                scroll_x,
+                                theirs_style,
+                            ),
                             None => Span::raw(" ".repeat(pane_width)),
                         };
                         rows.push(Line::from(vec![
@@ -375,30 +391,43 @@ fn conflict_header_row<'a>(
     ))
 }
 
-/// One pane's worth of a row: line number gutter plus truncated content.
-/// `lineno: None` renders a blank gutter (e.g. the unresolved placeholder).
+/// One pane's worth of a row: line number gutter plus the content from
+/// column `scroll_x` on. A `\u{2039}` / `\u{203a}` marks an edge the text goes
+/// past. `lineno: None` renders a blank gutter (e.g. the unresolved
+/// placeholder).
 fn side_span<'a>(
     line: &str,
     lineno: Option<usize>,
     pane_width: usize,
+    scroll_x: usize,
     text_style: Style,
 ) -> Span<'a> {
     let gutter = LINENO_WIDTH;
     let content_width = pane_width.saturating_sub(gutter + 1);
-    let text = line.replace('\t', "    ");
+    let text = crate::vcs::tabify(line);
     let gutter_text = match lineno {
         Some(lineno) => format!("{lineno:>gutter$}"),
         None => " ".repeat(gutter),
     };
+    let cut_left = scroll_x > 0 && !text.is_empty();
+    let cut_right = content_width > 0 && text.width() > scroll_x + content_width;
+    let shown = content_width.saturating_sub(usize::from(cut_right));
+    let (code, used) = clip(&[(text_style, text)], scroll_x, shown);
+    let code: String = code.iter().map(|span| span.content.as_ref()).collect();
     Span::styled(
-        format!("{gutter_text} {}", truncate_or_pad(&text, content_width)),
+        format!(
+            "{gutter_text}{}{code}{}{}",
+            if cut_left { "\u{2039}" } else { " " },
+            " ".repeat(shown - used),
+            if cut_right { "\u{203a}" } else { "" },
+        ),
         text_style,
     )
 }
 
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     let theme = &app.theme;
-    let hints = " j/k scroll \u{00b7} n/N conflict \u{00b7} }/{ file \u{00b7} o ours \u{00b7} t theirs \u{00b7} b both \u{00b7} u undo \u{00b7} e edit \u{00b7} w write \u{00b7} esc back \u{00b7} q quit";
+    let hints = " j/k scroll \u{00b7} h/l pan \u{00b7} n/N conflict \u{00b7} }/{ file \u{00b7} o ours \u{00b7} t theirs \u{00b7} b both \u{00b7} u undo \u{00b7} e edit \u{00b7} w write \u{00b7} esc back \u{00b7} q quit";
     let left = vec![Span::styled(hints, Style::default().fg(theme.fg_secondary))];
     let (message_span, message_width) = status_bar::build_message_span(app.message.as_ref(), theme);
     let spans = status_bar::build_right_aligned_spans(

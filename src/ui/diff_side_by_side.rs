@@ -18,7 +18,8 @@ use crate::ui::diff_view::{
     apply_horizontal_scroll, apply_local_edit_mark, comment_box_row, comment_type_presentation,
     cursor_indicator, cursor_indicator_spaced, diff_stat_title, hunk_header_text_and_style,
     paint_cursor_line_highlight, paint_visual_selection_overlay, populate_row_to_annotation,
-    render_expander_line, render_hidden_lines, scroll_comment_input_into_view, skip_comment_box,
+    render_expander_line, render_hidden_lines, scroll_comment_input_into_view, settle_wrap_skip,
+    skip_comment_box,
 };
 use crate::ui::styles;
 use crate::ui::text_utils::{
@@ -483,18 +484,6 @@ fn paint_sbs_clip_markers(
     }
     let left_x = inner.x + crate::app::sbs_left_gutter(lw);
     let right_x = inner.x + crate::app::sbs_overhead(lw) + left_w as u16;
-    let fg = theme.diff_hunk_header;
-    let mut mark = |x: u16, y: u16, glyph: char| {
-        if x < inner.x + inner.width {
-            let cell = &mut frame.buffer_mut()[(x, y)];
-            // The `‹` goes on the `▌` change-marker slot: keep a changed
-            // line's red/green so it still reads as a deletion/addition.
-            if cell.symbol() != "▌" {
-                cell.set_fg(fg);
-            }
-            cell.set_char(glyph);
-        }
-    };
     for row in 0..inner.height {
         let Some(meta) = sbs_meta.get(&(scroll_offset + row as usize)) else {
             continue;
@@ -505,14 +494,28 @@ fn paint_sbs_clip_markers(
             (&meta.right_content, right_x, right_w),
         ] {
             let len: usize = content.iter().map(|s| s.content.width()).sum();
-            if scroll_x > 0 && len > 0 {
-                mark(x - 1, y, '‹');
+            if scroll_x > 0 && len > 0 && x - 1 < inner.right() {
+                paint_cut_left_marker(frame, theme, x - 1, y);
             }
-            if len > scroll_x + w {
-                mark(x + w as u16 - 1, y, '›');
+            let last = x + w as u16 - 1;
+            if len > scroll_x + w && last < inner.right() {
+                frame.buffer_mut()[(last, y)]
+                    .set_char('›')
+                    .set_fg(theme.diff_hunk_header);
             }
         }
     }
+}
+
+/// `‹` in the change-marker slot at `x`: text is cut off before this row.
+fn paint_cut_left_marker(frame: &mut Frame, theme: &Theme, x: u16, y: u16) {
+    let cell = &mut frame.buffer_mut()[(x, y)];
+    // Keep a changed line's red/green `▌` colour so it still reads as a
+    // deletion/addition.
+    if cell.symbol() != "▌" {
+        cell.set_fg(theme.diff_hunk_header);
+    }
+    cell.set_char('‹');
 }
 
 /// Join each change block across the divider, the way an IDE's diff gutter
@@ -535,6 +538,7 @@ fn paint_sbs_connectors(
     sbs_meta: &std::collections::HashMap<usize, SbsRowMeta>,
     scroll_offset: usize,
     row_heights: &[usize],
+    wrap_skip: usize,
     lw: usize,
     (left_width, right_width): (usize, usize),
 ) {
@@ -569,7 +573,7 @@ fn paint_sbs_connectors(
         let new = band(meta.right_pad_style, meta.right_accent);
         for (k, y) in rows.enumerate() {
             // A wrapped line folds on its first row only.
-            let first_row = k == 0;
+            let first_row = k == 0 && (i > 0 || wrap_skip == 0);
             match meta.link {
                 SbsLink::None => {}
                 SbsLink::Both => {
@@ -1479,6 +1483,9 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
     // Single pass: wrap each logical line once, producing both the visual
     // rows to render and the per-line height used by every row-mapping
     // consumer below, so the two can't disagree.
+    let mut wrap_skip = 0;
+    // Which sides of the top row have text scrolled off above the window.
+    let mut cut_above = (false, false);
     let (row_heights, wrapped_lines): (Vec<usize>, Option<Vec<Line>>) = if wrap
         && left_width > 0
         && right_width > 0
@@ -1491,33 +1498,50 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
                 Some(m) => {
                     let (left_rows, right_rows) = sbs_wrapped_sides(m, left_width, right_width);
                     let n = left_rows.len().max(right_rows.len());
-                    heights.push(n);
+                    let skip = if i == 0 {
+                        wrap_skip = settle_wrap_skip(app, n, inner.height as usize);
+                        cut_above = (
+                            wrap_skip > 0 && left_rows.len() > wrap_skip,
+                            wrap_skip > 0 && right_rows.len() > wrap_skip,
+                        );
+                        wrap_skip
+                    } else {
+                        0
+                    };
+                    heights.push(n - skip);
                     let (left_prefix_blank, right_prefix_blank) =
                         sbs_blank_prefixes(&app.theme, lw, m);
                     let empty_row: Vec<Span> = Vec::new();
-                    for k in 0..n {
+                    for k in skip..n {
                         let left_content_row = left_rows.get(k).unwrap_or(&empty_row).clone();
                         let right_content_row = right_rows.get(k).unwrap_or(&empty_row).clone();
                         let left_padded =
                             pad_spans_to_width(left_content_row, left_width, m.left_pad_style);
                         let right_padded =
                             pad_spans_to_width(right_content_row, right_width, m.right_pad_style);
-                        let (left_prefix, right_prefix) = if k == 0 {
-                            (m.left_prefix.clone(), m.right_prefix.clone())
+                        // The top row keeps the line numbers when the line's
+                        // first rows are scrolled off.
+                        let (left_prefix, right_prefix) = if k == skip {
+                            (&m.left_prefix, &m.right_prefix)
                         } else {
-                            (left_prefix_blank.clone(), right_prefix_blank.clone())
+                            (&left_prefix_blank, &right_prefix_blank)
                         };
-                        let mut spans = left_prefix;
+                        let mut spans = left_prefix.clone();
                         spans.extend(left_padded);
-                        spans.extend(right_prefix);
+                        spans.extend(right_prefix.iter().cloned());
                         spans.extend(right_padded);
                         out.push(Line::from(spans));
                     }
                 }
                 None => {
                     let rows = wrap_spans(&line.spans, viewport_width);
-                    heights.push(rows.len());
-                    out.extend(rows.into_iter().map(Line::from));
+                    let skip = if i == 0 {
+                        settle_wrap_skip(app, rows.len(), inner.height as usize)
+                    } else {
+                        0
+                    };
+                    heights.push(rows.len() - skip);
+                    out.extend(rows.into_iter().skip(skip).map(Line::from));
                 }
             }
         }
@@ -1628,6 +1652,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         &sbs_meta,
         scroll_offset,
         &row_heights,
+        wrap_skip,
         lw,
         (left_width, right_width),
     );
@@ -1646,6 +1671,15 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
             lw,
             (left_width, right_width),
         );
+    } else if inner.height > 0 {
+        // The same `‹` for a wrapped line whose start is above the window.
+        let left_x = inner.x + crate::app::sbs_left_gutter(lw);
+        let right_x = inner.x + crate::app::sbs_overhead(lw) + left_width as u16;
+        for (cut, x) in [(cut_above.0, left_x), (cut_above.1, right_x)] {
+            if cut && x > inner.x && x <= inner.right() {
+                paint_cut_left_marker(frame, &app.theme, x - 1, inner.y);
+            }
+        }
     }
 
     // Painted last so the cell overlay wins over cursor-line bg on overlap.

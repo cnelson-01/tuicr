@@ -129,6 +129,7 @@ pub const ENTRIES: &[Entry] = &[
     e(Diff, "View", "zL", "Pan half a column right", Keys("zL")),
     e(Diff, "View", "zs", "Pan to the start of the line", Keys("zs")),
     e(Diff, "View", "ze", "Pan to the end of the longest line", Keys("ze")),
+    e(Diff, "View", "zw", "Wrap long lines / pan them instead", Keys("zw")),
     e(Global, "View", ":wrap", "Toggle line wrap (off: pan instead)", Cmd("wrap")),
     e(Global, "View", ":set mouse!", "Mouse: tuicr's clicks and wheel, or the terminal's text selection", Cmd("set mouse!")),
     e(Global, "View", "<leader>w", "Toggle ignore-whitespace", Keys("<leader>w")),
@@ -346,6 +347,7 @@ pub const ENTRIES: &[Entry] = &[
     e(Merge, "Merge", "u", "Unresolve the conflict", Cmd("merge")),
     e(Merge, "Merge", "n / N", "Next / previous conflict", Cmd("merge")),
     e(Merge, "Merge", "w", "Write the file (stages when resolved)", Cmd("merge")),
+    e(Merge, "Merge", "h / l", "Pan long lines, all three panes together", Cmd("merge")),
     // ── Session ──────────────────────────────────────────────────────────
     e(Global, "Session", ":sessions", "Resume a saved review", Cmd("sessions")),
     e(Global, "Session", ":prs", "Pick a pull request", Cmd("prs")),
@@ -536,7 +538,7 @@ mod tests {
     fn z_continuations_list_pans() {
         let next = continuations(Prefix::Z);
         let keys: Vec<&str> = next.iter().map(|(k, _)| k.as_str()).collect();
-        for k in ["z", "t", "b", "H", "L", "s", "e"] {
+        for k in ["z", "t", "b", "H", "L", "s", "e", "w"] {
             assert!(keys.contains(&k), "missing z{k}: {keys:?}");
         }
     }

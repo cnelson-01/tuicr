@@ -24,6 +24,7 @@ mod layout_tests;
 mod local_edits_tests;
 mod locked_comment_tests;
 mod log_pane_tests;
+mod long_line_tests;
 mod lsp_tests;
 mod palette_tests;
 mod persistence_merge_tests;

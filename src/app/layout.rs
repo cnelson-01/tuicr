@@ -171,7 +171,7 @@ impl App {
     /// `zH` / `zL` — pan half a column width left or right.
     pub fn pan_half_screen(&mut self, right: bool) {
         if self.diff_state.wrap_lines {
-            self.set_message("Wrap is on · :set wrap! to pan instead");
+            self.set_message("Wrap is on · zw to pan instead");
             return;
         }
         let step = (self.pan_viewport_width() / 2).max(1);

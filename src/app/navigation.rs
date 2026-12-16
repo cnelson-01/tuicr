@@ -2,7 +2,65 @@ use super::*;
 use crate::ui::row_height::annotation_row_height;
 
 impl App {
+    /// Whether wrapped line `idx` has more rows than the window, so moving
+    /// by whole lines could never show all of it.
+    fn is_tall_line(&self, idx: usize) -> bool {
+        self.diff_state.wrap_lines
+            && self.diff_state.viewport_height > 0
+            && annotation_row_height(self, idx) > self.diff_state.viewport_height
+    }
+
+    /// Scroll `rows` rows inside wrapped line `line` when it is taller than
+    /// the window and has more to show that way. Returns false when there is
+    /// nothing left of it in that direction, so the motion moves on.
+    fn scroll_in_tall_line(&mut self, line: usize, rows: usize, down: bool) -> bool {
+        if !self.is_tall_line(line) {
+            return false;
+        }
+        if self.diff_state.scroll_offset != line {
+            // It starts further down the window: its first rows are showing,
+            // so only going down has more of it to bring in.
+            if down {
+                self.diff_state.scroll_offset = line;
+                self.diff_state.set_wrap_skip(0);
+            }
+            return down;
+        }
+        let skip = self.diff_state.wrap_skip();
+        let last = self.tall_line_tail(line);
+        if if down { skip >= last } else { skip == 0 } {
+            return false;
+        }
+        self.diff_state.set_wrap_skip(if down {
+            skip.saturating_add(rows).min(last)
+        } else {
+            skip.saturating_sub(rows)
+        });
+        true
+    }
+
+    /// Rows of `line` to skip so its last row is the window's last.
+    fn tall_line_tail(&self, line: usize) -> usize {
+        annotation_row_height(self, line).saturating_sub(self.diff_state.viewport_height)
+    }
+
+    /// Put the end of wrapped line `line` in the window when it is taller
+    /// than that: where a motion coming from below enters it.
+    fn show_tall_line_tail(&mut self, line: usize) {
+        if self.is_tall_line(line) {
+            self.diff_state.scroll_offset = line;
+            self.diff_state.set_wrap_skip(self.tall_line_tail(line));
+        }
+    }
+
     pub fn cursor_down(&mut self, lines: usize) {
+        // A count (`5j`) still means lines; a plain `j` reads on.
+        if lines == 1 && self.scroll_in_tall_line(self.diff_state.cursor_line, 1, true) {
+            self.primed_walk_next = false;
+            self.primed_walk_prev = false;
+            self.down_released_since_arm = false;
+            return;
+        }
         let max_line = self.max_cursor_line();
         let prev_cursor = self.diff_state.cursor_line;
         let target = self.diff_state.cursor_line + lines;
@@ -61,6 +119,12 @@ impl App {
         // is off and the cursor clamps at the top of the frame below. See
         // cursor_down for the gate rationale.
         self.primed_walk_next = false;
+        if lines == 1 && self.scroll_in_tall_line(self.diff_state.cursor_line, 1, false) {
+            self.primed_walk_prev = false;
+            self.up_released_since_arm = false;
+            return;
+        }
+        let top_before = self.diff_state.scroll_offset;
         if self.is_single_file_view && self.supports_keyboard_enhancement {
             let file_top = self.calculate_file_scroll_offset(self.diff_state.current_file_idx);
             if self.diff_state.cursor_line < file_top + lines
@@ -100,6 +164,9 @@ impl App {
         if self.diff_state.cursor_line >= self.diff_state.scroll_offset + visible_lines {
             self.diff_state.scroll_offset = self.diff_state.cursor_line - visible_lines + 1;
         }
+        if lines == 1 && self.diff_state.scroll_offset != top_before {
+            self.show_tall_line_tail(self.diff_state.cursor_line);
+        }
         self.update_current_file_from_cursor();
     }
 
@@ -129,6 +196,12 @@ impl App {
     }
 
     pub fn page_down(&mut self, row_budget: usize) {
+        let top = self.diff_state.scroll_offset;
+        if self.scroll_in_tall_line(top, row_budget.max(1), true) {
+            self.diff_state.cursor_line = top;
+            self.update_current_file_from_cursor();
+            return;
+        }
         let cursor_lines = self.page_lines_down(row_budget);
         let viewport_lines = self.page_view_lines_down(row_budget);
         let max_line = self.max_cursor_line();
@@ -142,6 +215,12 @@ impl App {
     }
 
     pub fn page_up(&mut self, row_budget: usize) {
+        let top = self.diff_state.scroll_offset;
+        if self.scroll_in_tall_line(top, row_budget.max(1), false) {
+            self.diff_state.cursor_line = top;
+            self.update_current_file_from_cursor();
+            return;
+        }
         let cursor_lines = self.page_lines_up(row_budget);
         let viewport_lines = self.page_view_lines_up(row_budget);
         let cursor = skip_decoration_backward(
@@ -149,6 +228,9 @@ impl App {
             self.diff_state.cursor_line.saturating_sub(cursor_lines),
         );
         let scroll = self.diff_state.scroll_offset.saturating_sub(viewport_lines);
+        if scroll != top {
+            self.show_tall_line_tail(scroll);
+        }
         self.apply_page_position(cursor, scroll, false);
     }
 
@@ -200,7 +282,10 @@ impl App {
         let mut used = 0;
         let mut last = start;
         for idx in start..self.line_annotations.len() {
-            let height = annotation_row_height(self, idx);
+            let mut height = annotation_row_height(self, idx);
+            if idx == self.diff_state.scroll_offset {
+                height = height.saturating_sub(self.diff_state.wrap_skip());
+            }
             if used + height > viewport {
                 break;
             }
@@ -212,7 +297,25 @@ impl App {
 
     pub fn scroll_view_down(&mut self, lines: usize) {
         let max_scroll = self.max_scroll_offset();
-        self.diff_state.scroll_offset = (self.diff_state.scroll_offset + lines).min(max_scroll);
+        let top = self.diff_state.scroll_offset;
+        let mut target = (top + lines).min(max_scroll);
+        if self.is_tall_line(top) {
+            // Through the line by rows, and only then on to the next one.
+            let skip = self.diff_state.wrap_skip() + lines;
+            if top == max_scroll {
+                self.diff_state
+                    .set_wrap_skip(skip.min(self.tall_line_tail(top)));
+                return;
+            }
+            if skip < annotation_row_height(self, top) {
+                self.diff_state.set_wrap_skip(skip);
+                return;
+            }
+            target = top + 1;
+        } else if let Some(tall) = (top + 1..target).find(|&idx| self.is_tall_line(idx)) {
+            target = tall;
+        }
+        self.diff_state.scroll_offset = target;
         let scroll_margin = self.diff_state.effective_scroll_margin(self.scroll_offset);
         let min_cursor =
             (self.diff_state.scroll_offset + scroll_margin).min(self.max_cursor_line());
@@ -223,13 +326,39 @@ impl App {
     }
 
     pub fn scroll_view_up(&mut self, lines: usize) {
-        self.diff_state.scroll_offset = self.diff_state.scroll_offset.saturating_sub(lines);
+        let top = self.diff_state.scroll_offset;
+        let skip = self.diff_state.wrap_skip();
+        let target = top.saturating_sub(lines);
+        if skip > 0 {
+            self.diff_state.set_wrap_skip(skip.saturating_sub(lines));
+            self.keep_cursor_above_window_end();
+            return;
+        }
+        if let Some(tall) = (target..top).rev().find(|&idx| self.is_tall_line(idx)) {
+            // Its last rows come in from above, as many as are left to move.
+            let rows = lines - (top - 1 - tall);
+            self.diff_state.scroll_offset = tall;
+            self.diff_state
+                .set_wrap_skip(annotation_row_height(self, tall).saturating_sub(rows));
+            self.keep_cursor_above_window_end();
+            return;
+        }
+        self.diff_state.scroll_offset = target;
         let visible_lines = if self.diff_state.visible_line_count > 0 {
             self.diff_state.visible_line_count
         } else {
             self.diff_state.viewport_height.max(1)
         };
         let bottom = self.diff_state.scroll_offset + visible_lines.saturating_sub(1);
+        if self.diff_state.cursor_line > bottom {
+            self.diff_state.cursor_line = bottom;
+            self.update_current_file_from_cursor();
+        }
+    }
+
+    /// Pull the cursor up to the last line the window shows in full.
+    fn keep_cursor_above_window_end(&mut self) {
+        let bottom = self.last_fully_visible_annotation(self.diff_state.scroll_offset);
         if self.diff_state.cursor_line > bottom {
             self.diff_state.cursor_line = bottom;
             self.update_current_file_from_cursor();
@@ -306,17 +435,35 @@ impl App {
         self.set_diff_wrap(enabled);
     }
 
+    /// Wrap long lines in the diff and the code view, or pan them.
     pub fn set_diff_wrap(&mut self, enabled: bool) {
+        if enabled != self.diff_state.wrap_lines {
+            self.switch_diff_wrap(enabled);
+        }
+        let status = if enabled { "on" } else { "off" };
+        self.set_message(format!("Line wrap: {status}"));
+    }
+
+    fn switch_diff_wrap(&mut self, enabled: bool) {
+        let cursor = self.diff_state.cursor_line;
+        let top = self.diff_state.scroll_offset;
+        let row = (top..cursor)
+            .map(|idx| annotation_row_height(self, idx))
+            .sum::<usize>()
+            .saturating_sub(self.diff_state.wrap_skip());
         self.diff_state.wrap_lines = enabled;
+        self.diff_state.set_wrap_skip(0);
         if enabled {
             self.diff_state.scroll_x = 0;
         }
-        let status = if self.diff_state.wrap_lines {
-            "on"
-        } else {
-            "off"
-        };
-        self.set_message(format!("Diff wrapping: {status}"));
+        // Line heights just changed: keep the cursor's line on the row it was
+        // on, or as near to it as lets the whole line show.
+        let viewport = self.diff_state.viewport_height;
+        if viewport > 0 && cursor >= top {
+            let room = viewport.saturating_sub(annotation_row_height(self, cursor));
+            self.diff_state.scroll_offset =
+                self.scroll_offset_for_rows_above(cursor, row.min(room));
+        }
     }
 
     /// Adjusts scroll_offset so the cursor stays within the visible viewport,
@@ -413,6 +560,7 @@ impl App {
     }
 
     pub fn center_cursor(&mut self) {
+        self.diff_state.set_wrap_skip(0);
         let viewport = self.diff_state.viewport_height.max(1);
         let max_scroll = self.max_scroll_offset();
         self.diff_state.scroll_offset = self
@@ -421,6 +569,7 @@ impl App {
     }
 
     pub fn cursor_to_top(&mut self) {
+        self.diff_state.set_wrap_skip(0);
         let scroll_margin = self.diff_state.effective_scroll_margin(self.scroll_offset);
         let max_scroll = self.max_scroll_offset();
         self.diff_state.scroll_offset = self
@@ -429,6 +578,7 @@ impl App {
     }
 
     pub fn cursor_to_bottom(&mut self) {
+        self.diff_state.set_wrap_skip(0);
         let viewport = self.diff_state.viewport_height.max(1);
         let scroll_margin = self.diff_state.effective_scroll_margin(self.scroll_offset);
         let cursor = self.diff_state.cursor_line;
@@ -800,7 +950,10 @@ impl App {
         while walker > 0 && self.diff_row_to_annotation.get(walker - 1).copied() == Some(idx) {
             walker -= 1;
         }
-        let which_row = rel - walker;
+        let mut which_row = rel - walker;
+        if idx == self.diff_state.scroll_offset {
+            which_row += self.diff_state.wrap_skip();
+        }
         let total_chars = content.chars().count();
         // Without wrap a line is one row, and it may be panned: the first
         // visible cell is `scroll_x` cells in.
@@ -855,6 +1008,7 @@ impl App {
             );
             let max_scroll = self.max_scroll_offset();
             self.diff_state.scroll_offset = self.diff_state.cursor_line.min(max_scroll);
+            self.diff_state.set_wrap_skip(0);
 
             let file_path = self.diff_files[idx].display_path().clone();
             let mut current = file_path.parent();
@@ -888,6 +1042,7 @@ impl App {
             max_line,
             viewport.saturating_sub(annotation_row_height(self, max_line)),
         );
+        self.show_tall_line_tail(max_line);
         self.update_current_file_from_cursor();
     }
 
