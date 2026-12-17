@@ -235,9 +235,24 @@ fn indicator_text(spinner: char, git: Option<&str>, elapsed: Duration) -> String
     }
 }
 
-/// `text` cut to `width` columns (with `…` when it does not fit) and padded
-/// out to exactly `width`.
+/// `text` on one line: a newline reads as `↵`, any other control character
+/// as a space. The row is written raw, so a newline there would scroll the
+/// whole screen (`git commit -m` with a multi-line message, each frame) and
+/// the terminal fills the lines it scrolls in with the indicator's colour.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\n' => '\u{21b5}',
+            ch if ch.is_control() => ' ',
+            ch => ch,
+        })
+        .collect()
+}
+
+/// `text` on one line, cut to `width` columns (with `…` when it does not
+/// fit) and padded out to exactly `width`.
 fn fit_to_width(text: &str, width: usize) -> String {
+    let text = one_line(text);
     let mut out = String::new();
     let mut used = 0;
     let fits = text.width() <= width;
@@ -421,6 +436,39 @@ mod tests {
         // a wide character that would straddle the edge is dropped
         assert_eq!(fit_to_width("ab漢字", 5).width(), 5);
         assert_eq!(fit_to_width("", 3), "   ");
+    }
+
+    #[test]
+    fn should_keep_a_multi_line_commit_message_on_the_bottom_row() {
+        // given the label of an amend whose message has a body
+        let args: Vec<String> = [
+            "commit",
+            "--amend",
+            "--only",
+            "-q",
+            "-m",
+            "subject\n\nbody\tline\r\u{1b}[2J",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let text = indicator_text('⠋', Some(&command_label(&args)), Duration::from_secs(2));
+        // when it is painted
+        let mut out = Vec::new();
+        paint(&mut out, &text, 200, 10, Color::Black, Color::Yellow).expect("paint");
+        let painted = String::from_utf8_lossy(&out);
+        // then no newline, carriage return or stray escape reaches the
+        // terminal: the newlines show as ↵ and the text stays one row
+        assert!(
+            !painted.contains('\n') && !painted.contains('\r'),
+            "{painted:?}"
+        );
+        assert!(!painted.contains("\u{1b}[2J"), "{painted:?}");
+        assert!(
+            painted.contains("subject\u{21b5}\u{21b5}body line"),
+            "{painted:?}"
+        );
+        assert_eq!(fit_to_width(&text, 200).width(), 200);
     }
 
     #[test]
