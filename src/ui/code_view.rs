@@ -6,7 +6,7 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
@@ -512,6 +512,16 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
         } else {
             Style::default()
         };
+        // A line the review changes is tinted from its change bar to the
+        // right edge, so the proposed changes stand out without a diff; the
+        // blame column and the cursor line keep their own colours.
+        let line_style = change_tint(theme, doc, idx).map_or(row_style, |bg| {
+            if on_cursor {
+                row_style
+            } else {
+                row_style.bg(bg)
+            }
+        });
         let mut spans: Vec<Span<'static>> = Vec::new();
         if gutter.blame {
             spans.push(blame_cell(
@@ -524,11 +534,14 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
             ));
             spans.push(Span::styled(" ", row_style));
         }
-        spans.push(mark_cell(theme, doc, idx, row_style));
+        spans.push(mark_cell(theme, doc, idx, line_style));
         let number_style = if on_cursor {
-            row_style.fg(theme.fg_primary).add_modifier(Modifier::BOLD)
+            line_style.fg(theme.fg_primary).add_modifier(Modifier::BOLD)
+        } else if removed_below(doc, idx) {
+            // Lines were taken out here: the number carries the mark too.
+            line_style.fg(theme.diff_del)
         } else {
-            row_style.fg(theme.fg_dim)
+            line_style.fg(theme.fg_dim)
         };
         spans.push(Span::styled(
             format!("{:>number_width$}", idx + 1),
@@ -538,9 +551,9 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
         let skip = if idx == top { doc.wrap_skip() } else { 0 };
         let cut_left = skip > 0 || (doc.h_scroll > 0 && !doc.lines[idx].is_empty());
         spans.push(if cut_left {
-            Span::styled("\u{2039}", cut_style.patch(row_style))
+            Span::styled("\u{2039}", cut_style.patch(line_style))
         } else {
-            Span::styled(" ", row_style)
+            Span::styled(" ", line_style)
         });
 
         let plain;
@@ -570,7 +583,7 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
             // A search match keeps its own background on the cursor row.
             let style = match span.style.bg {
                 Some(_) => span.style,
-                None => span.style.patch(row_style),
+                None => span.style.patch(line_style),
             };
             Span::styled(span.content, style)
         };
@@ -586,10 +599,10 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
                 row_style,
             )];
             below.push(match doc.marks.changed.contains_key(&(idx as u32 + 1)) {
-                true => mark_cell(theme, doc, idx, row_style),
-                false => Span::styled(" ", row_style),
+                true => mark_cell(theme, doc, idx, line_style),
+                false => Span::styled(" ", line_style),
             });
-            below.push(Span::styled(" ".repeat(number_width + 1), row_style));
+            below.push(Span::styled(" ".repeat(number_width + 1), line_style));
             let room = height - rows.len();
             for code in wrap_spans(&code, text_width)
                 .into_iter()
@@ -599,7 +612,7 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
                 let mut row = std::mem::replace(&mut spans, below.clone());
                 let used: usize = code.iter().map(|span| span.content.width()).sum();
                 row.extend(code.into_iter().map(on_row));
-                rows.push(pad_row(row, gutter.width() + used, width, row_style));
+                rows.push(pad_row(row, gutter.width() + used, width, line_style));
             }
             continue;
         }
@@ -608,11 +621,11 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
         let (code, mut used) = clip(pairs, doc.h_scroll, shown);
         spans.extend(code.into_iter().map(on_row));
         if cut_right && text_width > 0 {
-            spans.push(Span::styled(" ".repeat(shown - used), row_style));
-            spans.push(Span::styled("\u{203a}", cut_style.patch(row_style)));
+            spans.push(Span::styled(" ".repeat(shown - used), line_style));
+            spans.push(Span::styled("\u{203a}", cut_style.patch(line_style)));
             used = text_width;
         }
-        rows.push(pad_row(spans, gutter.width() + used, width, row_style));
+        rows.push(pad_row(spans, gutter.width() + used, width, line_style));
     }
     frame.render_widget(Paragraph::new(rows), text);
     render_details(frame, theme, view, doc, details);
@@ -664,6 +677,24 @@ fn blame_cell(
         fit(&line.author, BLAME_AUTHOR_WIDTH)
     );
     Span::styled(fit(&label, BLAME_WIDTH), style)
+}
+
+/// The background a line the review adds or modifies is drawn on: the
+/// diff's own colours, so the code view and the diff read alike.
+fn change_tint(theme: &Theme, doc: &CodeDoc, idx: usize) -> Option<Color> {
+    match doc.marks.changed.get(&(idx as u32 + 1))? {
+        LineMark::Added => Some(theme.diff_add_bg),
+        LineMark::Modified => Some(theme.diff_mod_bg()),
+    }
+}
+
+/// Whether the review removed lines right below line `idx` (or above the
+/// first line).
+fn removed_below(doc: &CodeDoc, idx: usize) -> bool {
+    let line = idx as u32 + 1;
+    !doc.marks.changed.contains_key(&line)
+        && (doc.marks.removed_after.contains(&line)
+            || (line == 1 && doc.marks.removed_after.contains(&0)))
 }
 
 /// The one-column change bar: what the marked change did to the line.

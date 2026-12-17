@@ -913,6 +913,56 @@ fn the_view_draws_the_tree_the_blame_and_the_file() {
     assert!(row_with(&rows, "Ln 4/6").contains("This line is not committed yet"));
 }
 
+/// The background of the first cell of `text` on screen.
+fn bg_of(app: &mut App, text: &str) -> ratatui::style::Color {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, app))
+        .expect("draw frame");
+    let buffer = terminal.backend().buffer().clone();
+    for y in 0..buffer.area.height {
+        let row: Vec<String> = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol().to_string())
+            .collect();
+        let line = row.concat();
+        if let Some(byte) = line.find(text) {
+            // Cells hold one symbol each, so count symbols up to the match.
+            let mut x = 0;
+            let mut seen = 0;
+            while seen < byte {
+                seen += row[x].len();
+                x += 1;
+            }
+            return buffer[(x as u16, y)].bg;
+        }
+    }
+    panic!("{text:?} is not on screen");
+}
+
+#[test]
+fn lines_the_review_changes_are_tinted() {
+    let fx = Fixture::new();
+    // `three` goes, `FOUR` is modified, `seven` is added.
+    fx.write(LIB, "one\nTWO\nFOUR\nfive\nsix\nseven\n");
+    let mut app = fx.app_on_the_working_tree();
+    open(&mut app);
+    go_to(&mut app, 1);
+    let theme = app.theme.clone();
+
+    assert_eq!(bg_of(&mut app, "FOUR"), theme.diff_mod_bg(), "modified");
+    assert_eq!(bg_of(&mut app, "seven"), theme.diff_add_bg, "added");
+    assert_ne!(bg_of(&mut app, "five"), theme.diff_add_bg, "unchanged");
+    assert_ne!(bg_of(&mut app, "five"), theme.diff_mod_bg(), "unchanged");
+    // The tint runs out to the edge, past the end of the text.
+    assert_eq!(bg_of(&mut app, "seven     "), theme.diff_add_bg);
+    // The blame column is left alone.
+    assert_ne!(bg_of(&mut app, "not committed"), theme.diff_add_bg);
+
+    // The cursor line keeps the cursor's colour.
+    go_to(&mut app, 3);
+    assert_eq!(bg_of(&mut app, "FOUR"), theme.cursor_line_bg);
+}
+
 #[test]
 fn the_details_line_names_the_commit_under_the_cursor() {
     let fx = Fixture::new();

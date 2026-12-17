@@ -606,8 +606,10 @@ asked for. The review is untouched while you look around, and one key goes back 
 
 The file opens at the line the review's cursor was on, and at the revision the review
 shows: the working tree for staged and unstaged changes, the newest commit of a commit
-range. Lines the review changes carry a bar between the gutter and the line numbers, and
-the tree colours the files the review touches.
+range. Lines the review changes are highlighted, green where it adds them and blue where
+it modifies them, with a bar between the gutter and the line numbers; where it removes
+lines, a red `▁` and a red line number mark the spot. The tree colours the files the
+review touches.
 
 **Getting back**
 
