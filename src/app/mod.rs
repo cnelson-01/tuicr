@@ -2479,6 +2479,7 @@ mod rebase_editor;
 mod remote;
 mod repos;
 mod reviewed;
+mod rewritten_review;
 mod search;
 mod session;
 pub mod sessions_tab;

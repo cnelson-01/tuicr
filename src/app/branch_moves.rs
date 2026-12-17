@@ -554,6 +554,11 @@ impl App {
             && moved
             && let (Some(before), Some(now)) = (before, now)
         {
+            // `:undo` of a reword puts the old commits back: the review
+            // goes back with them.
+            if before.branch.is_some() && before.branch == now.branch {
+                self.follow_rewritten_review(&before.id, &now.id);
+            }
             notes.push(if undoing {
                 ":undo again reverses this".to_string()
             } else {
@@ -935,6 +940,8 @@ impl App {
             && start.branch == now.branch
             && start.id != now.id
         {
+            // A review of the commits the move rewrote follows them.
+            self.follow_rewritten_review(&start.id, &now.id);
             self.last_branch_move = Some(BranchMove {
                 at: now,
                 from: start.id,
