@@ -216,7 +216,8 @@ impl App {
         let return_mode = self.history_return_mode();
         self.enter_review_comment_mode();
         self.comment_buffer = message.trim_end().to_string();
-        self.comment_cursor = self.comment_buffer.len();
+        // Start on the subject line: rewording usually edits the summary.
+        self.comment_cursor = 0;
         self.commit_composer = Some(CommitComposer {
             amend: false,
             reword: Some(id.clone()),

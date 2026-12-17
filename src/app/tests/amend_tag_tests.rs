@@ -159,6 +159,7 @@ fn amend_from_a_commit_review_rewords_head_and_leaves_the_index_alone() {
 
     assert_eq!(app.input_mode, InputMode::Comment, "{}", message(&app));
     assert_eq!(app.comment_buffer, "second\n\nThe body.");
+    assert_eq!(app.comment_cursor, 0, "the cursor starts on the subject");
     let composer = app.commit_composer.clone().expect("composer open");
     assert_eq!(composer.reword, Some(fx.id("HEAD")));
     assert!(message(&app).contains("message only"), "{}", message(&app));
@@ -186,6 +187,7 @@ fn the_leader_key_and_reword_without_a_log_take_head() {
 
     let mut app = fx.app();
     app.start_head_reword_composer();
+    assert_eq!(app.comment_cursor, 0, "the cursor starts on the subject");
     let composer = app.commit_composer.clone().expect("composer open");
     assert_eq!(composer.reword, Some(head.clone()));
     assert_eq!(composer.return_mode, InputMode::Normal);

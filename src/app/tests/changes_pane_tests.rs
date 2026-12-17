@@ -434,6 +434,7 @@ fn commit_from_a_nested_row_lands_inside_the_submodule() {
     assert_eq!(composer.repo, PathBuf::new());
     assert!(composer.amend);
     assert_eq!(h.app.comment_buffer, "previous at the root");
+    assert_eq!(h.app.comment_cursor, 0, "the cursor starts on the subject");
     h.app.save_comment();
     assert_eq!(
         h.calls().last().unwrap(),

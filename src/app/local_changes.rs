@@ -548,7 +548,8 @@ impl App {
             };
             if let Ok(message) = message {
                 self.comment_buffer = message.trim_end().to_string();
-                self.comment_cursor = self.comment_buffer.len();
+                // Start on the subject line, as a reword does.
+                self.comment_cursor = 0;
             }
         }
         let what = if amend { "Amend" } else { "Commit" };
