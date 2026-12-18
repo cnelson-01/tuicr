@@ -77,6 +77,7 @@ From source:
 ```bash
 git clone https://github.com/agavra/tuicr.git
 cd tuicr
+scripts/check-deps.sh   # what this machine has and lacks, to build and to run
 cargo install --path .
 ```
 

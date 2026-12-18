@@ -194,6 +194,8 @@ src/
     └── styles.rs        # Color constants and style helper functions
 ```
 
+`scripts/check-deps.sh` reports what a machine has and lacks to run tuicr and to build it (POSIX sh, changes nothing, prints the install command for the machine's package manager). A new external program tuicr runs gets a `report` line there.
+
 Repository-managed agent integrations:
 
 - `skills/tuicr/` - Shared agent skill bundle for coding agents, for example Claude Code, Codex, and similar tools; launches tuicr in a cmux, Rex, tmux, Zellij, or Herdr split pane
