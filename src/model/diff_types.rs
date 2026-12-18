@@ -111,7 +111,26 @@ pub struct DiffFile {
     pub content_hash: u64,
 }
 
+/// Ends the header of a hunk that is not a change: unchanged lines the diff
+/// shows because a comment sits on one of them (`src/app/code_comments.rs`).
+pub const COMMENT_CONTEXT_TAG: &str = "lines around a comment";
+
+/// `content_hash` of a file the review does not change, listed only for the
+/// comments on it. No diff hashes to this: it is not the hash of anything.
+pub const COMMENT_CONTEXT_FILE_HASH: u64 = 0x636f_6d6d_656e_7473;
+
 impl DiffHunk {
+    /// Unchanged lines around a comment, not a change of the review's. The
+    /// header says so; a hunk of a real diff always changes a line, so text
+    /// from a file that happens to end the same way is never mistaken.
+    pub fn is_comment_context(&self) -> bool {
+        self.header.ends_with(COMMENT_CONTEXT_TAG)
+            && self
+                .lines
+                .iter()
+                .all(|line| line.origin == LineOrigin::Context)
+    }
+
     fn review_content_hash(&self) -> u64 {
         let mut hasher = Fnv1aHasher::new();
         write_hunk_content_hash(&mut hasher, &self.lines);
@@ -120,6 +139,15 @@ impl DiffHunk {
 }
 
 impl DiffFile {
+    /// A file the review does not change, in the list only because of the
+    /// comments written on it in the code view.
+    pub fn is_comment_context(&self) -> bool {
+        !self.is_commit_message
+            && self.content_hash == COMMENT_CONTEXT_FILE_HASH
+            && !self.hunks.is_empty()
+            && self.hunks.iter().all(DiffHunk::is_comment_context)
+    }
+
     /// Stable key for a reviewed hunk.
     ///
     /// Unique hunk content ignores hunk header line numbers so unrelated

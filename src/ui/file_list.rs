@@ -147,7 +147,11 @@ pub(super) fn render_file_list(frame: &mut Frame, app: &mut App, area: Rect) {
                         // Pristine mode reviews unchanged code; the M/A/D
                         // badge would lie. Suppress it and leave the row as
                         // checkbox + filename.
-                        if !app.is_pristine_mode {
+                        if file.is_comment_context() {
+                            // In the list for its comments, not for a
+                            // change: no status letter to show.
+                            spans.push(Span::styled("\u{00b7} ", styles::dim_style(&app.theme)));
+                        } else if !app.is_pristine_mode {
                             let status = file.status.as_char();
                             spans.push(Span::styled(
                                 format!("{status} "),

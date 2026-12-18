@@ -14,7 +14,7 @@
 //! are computed on the main thread a chunk at a time, because the
 //! highlighter cannot cross threads.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -140,6 +140,13 @@ pub struct CodeDoc {
     pub marks_label: String,
     /// Put the cursor on the first mark once the marks arrive.
     first_mark_pending: bool,
+    /// The file reads here as it does in the review's version, so a line
+    /// number here is one of the review's: comments can be written on it
+    /// and the review's comments are shown in it.
+    pub review_side: bool,
+    /// Rows drawn under a line besides its text: the comments on it, and
+    /// the comment being written there. Set by the renderer every frame.
+    note_rows: BTreeMap<usize, usize>,
 }
 
 pub(crate) fn clean_line(line: &str) -> String {
@@ -216,6 +223,8 @@ impl CodeDoc {
             mark_stops: Vec::new(),
             marks_label: String::new(),
             first_mark_pending: false,
+            review_side: false,
+            note_rows: BTreeMap::new(),
         }
     }
 
@@ -261,8 +270,14 @@ impl CodeDoc {
         self.lines.len().saturating_sub(1)
     }
 
-    /// Rows line `idx` takes in the window.
+    /// Rows line `idx` takes in the window: its text, and the comments
+    /// drawn under it.
     pub(crate) fn rows(&self, idx: usize) -> usize {
+        self.text_rows(idx) + self.note_rows.get(&idx).copied().unwrap_or(0)
+    }
+
+    /// Rows the text of line `idx` takes.
+    pub(crate) fn text_rows(&self, idx: usize) -> usize {
         match self.lines.get(idx) {
             // A character is never wider than its bytes, so a line of few
             // enough bytes fits without measuring it.
@@ -271,6 +286,11 @@ impl CodeDoc {
             }
             _ => 1,
         }
+    }
+
+    /// How many rows the renderer draws under each line this frame.
+    pub(crate) fn set_note_rows(&mut self, rows: BTreeMap<usize, usize>) {
+        self.note_rows = rows;
     }
 
     /// Rows of the top line scrolled off above the window: a wrapped line
@@ -289,7 +309,7 @@ impl CodeDoc {
     }
 
     fn is_tall(&self, idx: usize, height: usize) -> bool {
-        self.wrap_width > 0 && self.rows(idx) > height
+        self.wrap_width > 0 && self.text_rows(idx) > height
     }
 
     /// Scroll `rows` rows inside the cursor's line when it is taller than
@@ -1035,7 +1055,11 @@ impl CodeView {
         self.changed.clear();
         self.changed_dirs.clear();
         self.review_order.clear();
-        for file in files.iter().filter(|f| !f.is_commit_message) {
+        // A file listed only for the comments on it is not a change.
+        for file in files
+            .iter()
+            .filter(|f| !f.is_commit_message && !f.is_comment_context())
+        {
             let path = file.display_path().clone();
             if path.as_os_str().is_empty() {
                 continue;
@@ -1297,6 +1321,8 @@ impl App {
                         && self.overlay_return_mode == code)
             }
             InputMode::Help => self.overlay_return_mode == code,
+            // A comment being written on a line of the open file.
+            InputMode::Comment => self.comment_return_mode == code,
             InputMode::FindResults => self.find.from_code_view,
             // A choice asked from the code view (`<leader>*`'s word).
             InputMode::Confirm => self
@@ -1440,7 +1466,7 @@ impl App {
             self.code_view_show_history();
         }
         self.set_message(
-            "Code view \u{00b7} enter: the line's commit \u{00b7} H: file history \u{00b7} esc: back to the review",
+            "Code view \u{00b7} c: comment \u{00b7} f: find in files \u{00b7} *: find the word \u{00b7} enter: the line's commit \u{00b7} esc: back to the review",
         );
     }
 
@@ -1514,7 +1540,11 @@ impl App {
         }
         self.diff_files
             .iter()
-            .find(|f| !f.is_commit_message && f.new_path.as_deref() == Some(path))
+            .find(|f| {
+                !f.is_commit_message
+                    && !f.is_comment_context()
+                    && f.new_path.as_deref() == Some(path)
+            })
             .map(marks_from_diff_file)
     }
 
@@ -1530,11 +1560,15 @@ impl App {
         } else {
             None
         };
+        let review_side = self.code_view.as_ref().is_some_and(|cv| {
+            self.code_doc_matches_review(&cv.root, &show.path, show.revision.as_deref())
+        });
         let highlighter = self.theme.syntax_highlighter();
         let Some(cv) = self.code_view.as_mut() else {
             return;
         };
         let mut doc = CodeDoc::load(&cv.root, highlighter, show.path.clone(), show.revision);
+        doc.review_side = review_side && doc.body == DocBody::Text;
         let height = cv.code_height;
         doc.wrap_width = cv.doc.as_ref().map_or(0, |doc| doc.wrap_width);
         if let Some(line) = show.line {

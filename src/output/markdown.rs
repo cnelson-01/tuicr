@@ -12,17 +12,73 @@ use crate::forge::remote_comments::{
     PrCommentsVisibility, RemoteReviewComment, RemoteReviewThread, filter_threads,
     group_threads_by_path,
 };
-use crate::model::{CommentType, LineRange, LineSide, ReviewSession};
+use crate::model::{CodeSnippet, CommentType, LineRange, LineSide, ReviewSession};
 use crate::slug::short_sha;
-/// (file_path, line_range, side, comment_type, content, commit_id)
-type CommentEntry<'a> = (
-    String,
-    Option<LineRange>,
-    Option<LineSide>,
-    String,
-    &'a str,
-    Option<&'a str>,
-);
+
+/// One comment of the exported list.
+struct CommentEntry<'a> {
+    /// The file's path, or the label of a review-level comment.
+    place: String,
+    line_range: Option<LineRange>,
+    side: Option<LineSide>,
+    type_label: String,
+    content: &'a str,
+    commit_id: Option<&'a str>,
+    /// The code the comment was written on, when it was kept.
+    snippet: Option<&'a CodeSnippet>,
+    /// The comment is on a file the review does not change.
+    outside_change: bool,
+}
+
+/// Which version of the files a review's line numbers count, as a clause
+/// for "Line numbers are for ...". `None` for a pull request, whose head
+/// is named by its own metadata lines.
+fn line_number_basis(diff_source: &DiffSource, commit_tagged: bool) -> Option<String> {
+    match diff_source {
+        DiffSource::CommitRange(commits) => commits.last().map(|newest| {
+            let exception = if commit_tagged {
+                ", unless a comment names another commit"
+            } else {
+                ""
+            };
+            format!("the files as of commit {}{exception}", short_sha(newest))
+        }),
+        DiffSource::Staged => Some("the staged version of the files".to_string()),
+        DiffSource::WorkingTree
+        | DiffSource::Unstaged
+        | DiffSource::StagedAndUnstaged
+        | DiffSource::StagedUnstagedAndCommits(_)
+        | DiffSource::Submodule(_) => {
+            Some("the working tree as it was when the comments were written".to_string())
+        }
+        DiffSource::PullRequest(_) => None,
+    }
+}
+
+/// The quoted code of one comment: a fenced block inside the list item,
+/// every line numbered, the commented ones marked `>`. The middle of a
+/// long commented range is left out.
+fn write_snippet(md: &mut String, indent: &str, snippet: &CodeSnippet, range: LineRange) {
+    let last = snippet.start + snippet.lines.len().saturating_sub(1) as u32;
+    let width = last.to_string().len();
+    let edge = CodeSnippet::RANGE_EDGE;
+    let elide = range.end - range.start + 1 > 2 * edge + 1;
+    let _ = writeln!(md, "{indent}```");
+    for (at, text) in snippet.lines.iter().enumerate() {
+        let number = snippet.start + at as u32;
+        let commented = range.contains(number);
+        if elide && number >= range.start + edge && number <= range.end - edge {
+            if number == range.start + edge {
+                let _ = writeln!(md, "{indent}> {:>width$}", "...");
+            }
+            continue;
+        }
+        let mark = if commented { '>' } else { ' ' };
+        let line = format!("{indent}{mark} {number:>width$}: {text}");
+        let _ = writeln!(md, "{}", line.trim_end());
+    }
+    let _ = writeln!(md, "{indent}```");
+}
 
 /// Generate markdown content from the review session.
 /// Returns the markdown string or an error if there are no comments.
@@ -364,16 +420,19 @@ fn generate_markdown(
     // Collect all comments into a flat list
     let mut all_comments: Vec<CommentEntry> = Vec::new();
     let review_comment_location = review_scope_label(diff_source);
+    let quote_code = export.code_context();
 
     for comment in &session.review_comments {
-        all_comments.push((
-            review_comment_location.clone(),
-            None,
-            None,
-            export_comment_type_label(&comment.comment_type, comment_types),
-            &comment.content,
-            None,
-        ));
+        all_comments.push(CommentEntry {
+            place: review_comment_location.clone(),
+            line_range: None,
+            side: None,
+            type_label: export_comment_type_label(&comment.comment_type, comment_types),
+            content: &comment.content,
+            commit_id: None,
+            snippet: None,
+            outside_change: false,
+        });
     }
 
     // Sort files by path for consistent output
@@ -385,14 +444,16 @@ fn generate_markdown(
 
         // File comments (no line number)
         for comment in &review.file_comments {
-            all_comments.push((
-                path_str.clone(),
-                None,
-                None,
-                export_comment_type_label(&comment.comment_type, comment_types),
-                &comment.content,
-                comment.commit_id.as_deref(),
-            ));
+            all_comments.push(CommentEntry {
+                place: path_str.clone(),
+                line_range: None,
+                side: None,
+                type_label: export_comment_type_label(&comment.comment_type, comment_types),
+                content: &comment.content,
+                commit_id: comment.commit_id.as_deref(),
+                snippet: None,
+                outside_change: review.outside_change,
+            });
         }
 
         // Line comments (with line number, sorted)
@@ -405,16 +466,34 @@ fn generate_markdown(
                 let line_range = comment
                     .line_range
                     .or_else(|| Some(LineRange::single(*line)));
-                all_comments.push((
-                    path_str.clone(),
+                all_comments.push(CommentEntry {
+                    place: path_str.clone(),
                     line_range,
-                    comment.side,
-                    export_comment_type_label(&comment.comment_type, comment_types),
-                    &comment.content,
-                    comment.commit_id.as_deref(),
-                ));
+                    side: comment.side,
+                    type_label: export_comment_type_label(&comment.comment_type, comment_types),
+                    content: &comment.content,
+                    commit_id: comment.commit_id.as_deref(),
+                    snippet: comment.snippet.as_ref().filter(|_| quote_code),
+                    outside_change: review.outside_change,
+                });
             }
         }
+    }
+
+    // What the line numbers count, and how to read the quoted code. Said
+    // once, and only when code is quoted: an agent that gets the review
+    // after the files moved on needs both to find the place.
+    if all_comments.iter().any(|entry| entry.snippet.is_some()) {
+        let commit_tagged = all_comments.iter().any(|entry| entry.commit_id.is_some());
+        if let Some(basis) = line_number_basis(diff_source, commit_tagged) {
+            let _ = write!(md, "Line numbers are for {basis}. ");
+        }
+        let _ = writeln!(
+            md,
+            "Each comment quotes the code it was written on, `>` marking the commented lines; \
+             if that code has since moved, find it by its text."
+        );
+        let _ = writeln!(md);
     }
 
     // Output numbered list. An empty header drops the heading but still marks
@@ -428,9 +507,17 @@ fn generate_markdown(
         }
         local_section_written = true;
     }
-    for (i, (file, line_range, side, comment_type, content, commit_id)) in
-        all_comments.iter().enumerate()
-    {
+    for (i, entry) in all_comments.iter().enumerate() {
+        let CommentEntry {
+            place: file,
+            line_range,
+            side,
+            type_label: comment_type,
+            content,
+            commit_id,
+            snippet,
+            outside_change,
+        } = entry;
         let number = i + 1;
         let location = match (line_range, side) {
             // Range on deleted side (old lines)
@@ -450,11 +537,24 @@ fn generate_markdown(
             // File comment
             (None, _) => format!("`{file}`"),
         };
-        // Append the commit short SHA so the LLM knows which commit the
-        // comment was made against — crucial for per-commit reviews.
-        let commit_suffix = match commit_id {
-            Some(sha) => format!(" (commit {})", short_sha(sha)),
-            None => String::new(),
+        // What the location alone does not say: the commit the comment was
+        // made against (crucial for per-commit reviews), that a `~` number
+        // counts lines of the file before the change, and that the file is
+        // not one the review changes.
+        let mut notes: Vec<String> = Vec::new();
+        if let Some(sha) = commit_id {
+            notes.push(format!("commit {}", short_sha(sha)));
+        }
+        if line_range.is_some() && *side == Some(LineSide::Old) {
+            notes.push("old side, numbered as before the change".to_string());
+        }
+        if *outside_change {
+            notes.push("file not changed by the review".to_string());
+        }
+        let commit_suffix = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", notes.join(", "))
         };
         let marker = format!("{number}.");
         let continuation_indent = " ".repeat(marker.len() + 1);
@@ -472,6 +572,9 @@ fn generate_markdown(
         );
         for line in content_lines {
             let _ = writeln!(md, "{continuation_indent}{line}");
+        }
+        if let (Some(snippet), Some(range)) = (snippet, line_range) {
+            write_snippet(&mut md, &continuation_indent, snippet, *range);
         }
     }
 
@@ -869,6 +972,292 @@ mod tests {
         }
 
         session
+    }
+
+    /// A session with one comment of each kind that carries code: a line
+    /// on the new side, a range, an old-side line made on one commit, and
+    /// a line of a file the review does not change.
+    fn session_with_snippets() -> ReviewSession {
+        let mut session = ReviewSession::new(
+            PathBuf::from("/tmp/test-repo"),
+            "abc1234def".to_string(),
+            Some("main".to_string()),
+            SessionDiffSource::CommitRange,
+        );
+        let api = PathBuf::from("src/api.rs");
+        session.add_file(api.clone(), FileStatus::Modified, 0);
+        session.add_file_outside_change(PathBuf::from("src/cli.rs"));
+        let snippet = |start: u32, lines: &[&str]| CodeSnippet {
+            start,
+            lines: lines.iter().map(|l| l.to_string()).collect(),
+        };
+
+        let review = session.get_file_mut(&api).unwrap();
+        let mut line = Comment::new(
+            "409 here".to_string(),
+            CommentType::None,
+            Some(LineSide::New),
+        );
+        line.snippet = Some(snippet(
+            8,
+            &["    reserve(sku)?;", "} else {", "    return 400;", "}"],
+        ));
+        review.add_line_comment(10, line);
+        let mut range = Comment::new_with_range(
+            "share this".to_string(),
+            CommentType::None,
+            Some(LineSide::New),
+            LineRange::new(20, 21),
+        );
+        range.snippet = Some(snippet(
+            19,
+            &[
+                "fn handle() {",
+                "    let sku = get();",
+                "    check(sku)?;",
+                "    run();",
+            ],
+        ));
+        review.add_line_comment(21, range);
+        let mut old = Comment::new(
+            "don't drop this".to_string(),
+            CommentType::None,
+            Some(LineSide::Old),
+        )
+        .with_commit_id("1111111aaaaaaa");
+        old.snippet = Some(snippet(4, &["fn remove() {", "    validate()?;"]));
+        review.add_line_comment(5, old);
+
+        let cli = session.get_file_mut(&PathBuf::from("src/cli.rs")).unwrap();
+        let mut outside = Comment::new(
+            "use reserve here".to_string(),
+            CommentType::None,
+            Some(LineSide::New),
+        );
+        outside.snippet = Some(snippet(98, &["fn hold() {", "    remove(sku);", "}"]));
+        cli.add_line_comment(99, outside);
+        session
+    }
+
+    fn commit_range() -> DiffSource {
+        DiffSource::CommitRange(vec![
+            "1111111aaaaaaa".to_string(),
+            "2222222bbbbbbb".to_string(),
+        ])
+    }
+
+    #[test]
+    fn should_quote_the_code_under_each_line_comment() {
+        let markdown = generate_markdown(
+            &session_with_snippets(),
+            &commit_range(),
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+        );
+
+        let expected = "\
+1. `src/api.rs:~5` (commit 1111111, old side, numbered as before the change) - don't drop this
+   ```
+     4: fn remove() {
+   > 5:     validate()?;
+   ```
+2. `src/api.rs:10` - 409 here
+   ```
+      8:     reserve(sku)?;
+      9: } else {
+   > 10:     return 400;
+     11: }
+   ```
+3. `src/api.rs:20-21` - share this
+   ```
+     19: fn handle() {
+   > 20:     let sku = get();
+   > 21:     check(sku)?;
+     22:     run();
+   ```
+4. `src/cli.rs:99` (file not changed by the review) - use reserve here
+   ```
+      98: fn hold() {
+   >  99:     remove(sku);
+     100: }
+   ```
+";
+        assert!(markdown.ends_with(expected), "got:\n{markdown}");
+    }
+
+    #[test]
+    fn should_say_once_what_the_line_numbers_count_when_code_is_quoted() {
+        let session = session_with_snippets();
+
+        let range = generate_markdown(
+            &session,
+            &commit_range(),
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+        );
+        assert!(
+            range.contains(
+                "Reviewing commits: 1111111, 2222222\n\n\
+                 Line numbers are for the files as of commit 2222222, unless a comment names \
+                 another commit. Each comment quotes the code it was written on, `>` marking the \
+                 commented lines; if that code has since moved, find it by its text.\n\n\
+                 ## Local tuicr Comments\n"
+            ),
+            "got:\n{range}"
+        );
+        assert_eq!(range.matches("Line numbers are for").count(), 1);
+
+        let tree = generate_markdown(
+            &session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+        );
+        assert!(
+            tree.contains(
+                "Line numbers are for the working tree as it was when the comments were written. \
+                 Each comment quotes"
+            ),
+            "got:\n{tree}"
+        );
+    }
+
+    #[test]
+    fn should_not_name_another_commit_when_no_comment_is_tagged_with_one() {
+        let mut session = session_with_snippets();
+        for review in session.files.values_mut() {
+            for comment in review.line_comments.values_mut().flatten() {
+                comment.commit_id = None;
+            }
+        }
+
+        let markdown = generate_markdown(
+            &session,
+            &commit_range(),
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+        );
+
+        assert!(
+            markdown.contains("as of commit 2222222. Each comment quotes"),
+            "got:\n{markdown}"
+        );
+    }
+
+    #[test]
+    fn should_leave_the_code_out_when_disabled_by_config() {
+        let export = ExportConfig {
+            code_context: Some(false),
+            ..ExportConfig::default()
+        };
+
+        let markdown = generate_markdown(
+            &session_with_snippets(),
+            &commit_range(),
+            &comment_types(),
+            &export,
+            &[],
+            None,
+        );
+
+        assert!(!markdown.contains("```"), "got:\n{markdown}");
+        assert!(
+            !markdown.contains("Line numbers are for"),
+            "got:\n{markdown}"
+        );
+        // What the location alone cannot say stays.
+        assert!(markdown.contains("2. `src/api.rs:10` - 409 here\n3. `src/api.rs:20-21`"));
+        assert!(markdown.contains("(file not changed by the review)"));
+        assert!(markdown.contains("old side, numbered as before the change"));
+    }
+
+    #[test]
+    fn should_say_nothing_about_code_when_no_comment_carries_any() {
+        let markdown = generate_markdown(
+            &create_test_session(),
+            &commit_range(),
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+        );
+
+        assert!(
+            !markdown.contains("Line numbers are for"),
+            "got:\n{markdown}"
+        );
+        assert!(!markdown.contains("```"), "got:\n{markdown}");
+    }
+
+    #[test]
+    fn should_leave_out_the_middle_of_a_long_commented_range() {
+        let mut session = ReviewSession::new(
+            PathBuf::from("/tmp/test-repo"),
+            "abc1234def".to_string(),
+            Some("main".to_string()),
+            SessionDiffSource::WorkingTree,
+        );
+        let path = PathBuf::from("src/long.rs");
+        session.add_file(path.clone(), FileStatus::Modified, 0);
+        let mut comment = Comment::new_with_range(
+            "too long".to_string(),
+            CommentType::None,
+            Some(LineSide::New),
+            LineRange::new(10, 40),
+        );
+        comment.snippet = Some(CodeSnippet {
+            start: 9,
+            lines: (9..=41).map(|n| format!("line {n}")).collect(),
+        });
+        session
+            .get_file_mut(&path)
+            .unwrap()
+            .add_line_comment(40, comment);
+
+        let markdown = generate_markdown(
+            &session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+        );
+
+        let quoted: Vec<&str> = markdown
+            .lines()
+            .skip_while(|line| !line.starts_with("   ```"))
+            .collect();
+        assert_eq!(
+            quoted,
+            [
+                "   ```",
+                "      9: line 9",
+                "   > 10: line 10",
+                "   > 11: line 11",
+                "   > 12: line 12",
+                "   > 13: line 13",
+                "   > 14: line 14",
+                "   > 15: line 15",
+                "   > ...",
+                "   > 35: line 35",
+                "   > 36: line 36",
+                "   > 37: line 37",
+                "   > 38: line 38",
+                "   > 39: line 39",
+                "   > 40: line 40",
+                "     41: line 41",
+                "   ```",
+            ],
+            "got:\n{markdown}"
+        );
     }
 
     #[test]

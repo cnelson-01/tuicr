@@ -44,6 +44,9 @@ pub(super) fn file_header_prefix_text(app: &App, file: &DiffFile) -> String {
         }
     } else if app.is_pristine_mode {
         format!("═══ {}{} ", review_mark, path.display())
+    } else if file.is_comment_context() {
+        // Listed for the comments on it; the review does not change it.
+        format!("═══ {}{} [not changed] ", review_mark, path.display())
     } else {
         format!(
             "═══ {}{} [{}] ",

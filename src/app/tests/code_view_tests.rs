@@ -60,11 +60,11 @@ impl Fixture {
         fx
     }
 
-    fn root(&self) -> &Path {
+    pub(super) fn root(&self) -> &Path {
         self.dir.path()
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(super) fn git(&self, args: &[&str]) -> String {
         self.git_as(args, &[])
     }
 
@@ -84,7 +84,7 @@ impl Fixture {
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
-    fn commit(&self, author: &str, date: &str, message: &str) {
+    pub(super) fn commit(&self, author: &str, date: &str, message: &str) {
         self.git(&["add", "-A"]);
         self.git_as(
             &["commit", "-q", "-m", message],
@@ -105,12 +105,12 @@ impl Fixture {
         std::fs::write(path, content).expect("write");
     }
 
-    fn id(&self, rev: &str) -> String {
+    pub(super) fn id(&self, rev: &str) -> String {
         self.git(&["rev-parse", rev])
     }
 
     /// An app on this repository with no review loaded yet.
-    fn bare_app(&self) -> App {
+    pub(super) fn bare_app(&self) -> App {
         let backend = GitBackend::discover_from(
             self.root(),
             GitBackendPreference::Libgit2,
@@ -178,7 +178,7 @@ impl Fixture {
     }
 }
 
-fn message(app: &App) -> String {
+pub(super) fn message(app: &App) -> String {
     app.message
         .as_ref()
         .map(|m| m.content.clone())
@@ -189,7 +189,7 @@ fn view(app: &App) -> &CodeView {
     app.code_view.as_deref().expect("the code view is open")
 }
 
-fn doc(app: &App) -> &CodeDoc {
+pub(super) fn doc(app: &App) -> &CodeDoc {
     view(app).doc.as_ref().expect("a file is shown")
 }
 
@@ -204,7 +204,7 @@ pub(super) fn open(app: &mut App) {
     app.code_view_settle();
 }
 
-fn go_to(app: &mut App, line: usize) {
+pub(super) fn go_to(app: &mut App, line: usize) {
     app.code_view_goto_line(line);
     app.code_view_settle();
 }

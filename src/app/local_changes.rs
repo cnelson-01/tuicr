@@ -227,7 +227,11 @@ impl App {
     fn hunk_coordinates_at_cursor(&self) -> Option<(PathBuf, u32, u32)> {
         let (file_idx, hunk_idx) = self.hunk_at_cursor()?;
         let file = self.diff_files.get(file_idx)?;
-        let hunk = file.hunks.get(hunk_idx)?;
+        // Lines shown around a comment are not a change to stage or drop.
+        let hunk = file
+            .hunks
+            .get(hunk_idx)
+            .filter(|hunk| !hunk.is_comment_context())?;
         Some((file.display_path().clone(), hunk.old_start, hunk.new_start))
     }
 

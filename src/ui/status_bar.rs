@@ -805,26 +805,36 @@ pub(crate) fn mode_hints(app: &App) -> Vec<Hint> {
                 hint("j/k revision"),
                 hint("\u{21b5} pin"),
                 hint("o review it"),
-                hint("y copy id"),
+                hint("Y copy id"),
                 hint("H close"),
                 actions(),
                 pinned("esc file"),
             ],
-            _ => vec![
-                hint("\u{21b5} line's commit"),
-                hint("p before it"),
-                hint("H history"),
-                hint("^o/< back"),
-                hint("a blame"),
-                hint("]/[ change"),
-                hint("}/{ review file"),
-                hint("f go to file"),
-                hint("zw wrap"),
-                hint("e edit"),
-                hint("w review's version"),
-                actions(),
-                pinned("esc review"),
-            ],
+            _ => {
+                let mut hints = vec![hint("c comment")];
+                if code_view_cursor_on_comment(app) {
+                    hints.extend([hint("i edit"), hint("dd delete")]);
+                }
+                hints.extend([
+                    hint("f find"),
+                    hint("* find word"),
+                    hint("\u{21b5} line's commit"),
+                    hint("p before it"),
+                    hint("H history"),
+                    hint("^o/< back"),
+                    hint("a blame"),
+                    hint("]/[ change"),
+                    hint("}/{ review file"),
+                    hint("F go to file"),
+                    hint("zw wrap"),
+                    hint("e edit"),
+                    hint("w review's version"),
+                ]);
+                hints.extend(copy_review_hint(app));
+                hints.push(actions());
+                hints.push(pinned("esc review"));
+                hints
+            }
         },
     }
 }
@@ -838,6 +848,20 @@ fn copy_review_hint(app: &App) -> Option<Hint> {
     }
     let count = app.session.comment_count();
     (count > 0).then(|| pinned(format!("y copy review ({count})")))
+}
+
+/// Whether a comment is drawn under the code view's cursor line.
+fn code_view_cursor_on_comment(app: &App) -> bool {
+    let cursor = app
+        .code_view
+        .as_ref()
+        .and_then(|view| view.doc.as_ref())
+        .map(|doc| doc.cursor);
+    cursor.is_some_and(|cursor| {
+        app.code_view_comments()
+            .iter()
+            .any(|(line, comment)| *line == cursor && !comment.is_locked())
+    })
 }
 
 /// What the keys do to the comment under the diff cursor, listed right after

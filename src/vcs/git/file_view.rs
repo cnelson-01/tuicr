@@ -305,6 +305,25 @@ pub fn working_tree_line_marks(root: &Path, path: &Path) -> Result<LineMarks> {
     Ok(parse_zero_context_marks(&output))
 }
 
+/// Whether the working tree's `path` reads the same as it does in
+/// `revision`, or in the index when there is none. False when the file is
+/// not there, or either side cannot be read.
+pub fn working_tree_matches(root: &Path, path: &Path, revision: Option<&str>) -> bool {
+    let path = slashed(path);
+    let stored = match revision {
+        Some(revision) => format!("{revision}:{path}"),
+        None => format!(":{path}"),
+    };
+    let Ok(stored) = run_git_command(root, &["rev-parse", "--verify", "--quiet", stored.as_str()])
+    else {
+        return false;
+    };
+    let Ok(current) = run_git_command(root, &["hash-object", "--", path.as_str()]) else {
+        return false;
+    };
+    !stored.trim().is_empty() && stored.trim() == current.trim()
+}
+
 /// Read the `@@ -a,b +c,d @@` headers of a `-U0` patch: `d` new lines from
 /// `c` on are additions when `b` is 0 and modifications otherwise, and `d`
 /// of 0 is a removal after new line `c`.

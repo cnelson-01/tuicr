@@ -636,15 +636,19 @@ A jump is anything that moves you somewhere else: opening a file, showing anothe
 | `Enter` | Show the file as of the commit that last changed the cursor line, with that commit's lines marked. The cursor stays on the same line of code |
 | `p` | Show the file as it was before that commit: one step further back in the line's story. Press it again to keep going |
 | `o` | Load the line's commit as the review (leaves the code view) |
-| `y` | Copy the line's commit id |
+| `Y` | Copy the line's commit id |
+| `c` | Comment on the cursor line: the same editor as in the review, opened under the line. See [Comments in the code view](#comments-in-the-code-view) |
+| `i` / `dd` | Edit / delete your comment under the cursor line |
+| `y` | Copy the whole review to the clipboard, as in the diff |
 | `a` | Blame gutter on / off (also `:blame`) |
 | `]` / `[` (or `n` / `N`) | Next / previous changed block in the file |
 | `}` / `{` | Next / previous file of the review |
 | `/` then `n` / `N` | Search the file (same pattern rules as the diff search); `Esc` clears |
-| `<leader>F`, `:find <text>` | [Find in files](#find-in-files) from the code view: the results replace it, and `Enter` opens the hit here, with the text as the file's search so `n` / `N` go through the matches in it |
+| `f`, `:find <text>` | [Find in files](#find-in-files), the same key as in the diff: the results replace the code view, and `Enter` opens the hit here, with the text as the file's search so `n` / `N` go through the matches in it |
+| `*` (or `<leader>*`) | Find a word of the cursor line in every file (whole word): how to follow a function to its callers. With several words on the line it asks which |
+| `<leader>F` | The last find results again, on the hit last opened (a new search when there are none) |
 | `<leader>m` / `<leader>M` | Next / previous find-in-files match, opening its file here (also `:cnext` / `:cprev`) |
-| `<leader>*` | Find a word of the cursor line in every file (whole word) |
-| `f` | Go to a file by name: type part of it, `↑` / `↓` to choose, `Enter` to open |
+| `F` | Go to a file by name: type part of it, `↑` / `↓` to choose, `Enter` to open |
 | `H` | File history panel on / off |
 | `e` | Edit the file at the cursor line in the [embedded editor](#embedded-editor) (or `$EDITOR`); leaving the editor comes back to the code view, re-read |
 | `Tab` / `Shift-Tab` | Move the keys between the tree, the file and the history; `<leader>h/j/k/l` go by direction |
@@ -665,7 +669,7 @@ one carries a dot.
 | `j` / `k` | Move |
 | `Enter` / `Space` / `o` | Open the file; open or close the folder |
 | `l` / `h` | Open the folder, or step into it / close it, or step out to its parent |
-| `/` or `f` | Filter by name. The words you type must all match; failing that, the letters in order (`cdvw` finds `code_view.rs`) |
+| `/` or `F` | Filter by name. The words you type must all match; failing that, the letters in order (`cdvw` finds `code_view.rs`) |
 
 **The history (bottom pane)**
 
@@ -677,18 +681,42 @@ following the file across renames (up to 2000 commits).
 | `j` / `k` | Move; the file above is shown as the commit under the cursor left it, with the lines that commit changed marked |
 | `Enter` | Keep that revision and give the keys to the file. `Ctrl-o` then returns to where you were before the history |
 | `o` | Load the commit as the review (leaves the code view) |
-| `y` | Copy the commit id |
+| `Y` | Copy the commit id |
 | `H` / `Esc` | Close the panel / give the keys back to the file |
 
 **Commands** typed in the code view: `:N` goes to line N, `:q` closes the code view (not
 tuicr), `:code` returns to the review at this file and line, `:blame` toggles the gutter,
 `:e` re-reads the file. Everything else runs as it does from the review.
 
-**Limits.** The code view reads; it does not comment. Go back to the review (`<leader>v`
-lands on the same line) to leave a comment. It needs a Git repository and is not offered
-for PR reviews, where the checkout may not be the PR's revision. Files over 4 MB and binary
-files are named, not shown. The mouse wheel scrolls the pane under the pointer, and a click
-places the cursor, opens a file or picks a revision.
+### Comments in the code view
+
+`c` writes a comment on the cursor line of any file of the project, whether the review
+changes that file or not: follow a function to a caller with `*`, and leave the comment
+there. It is an ordinary line comment of the review. It is drawn under its line in the
+code view, it is in the comment list and in what `y` copies, and the diff shows it too:
+
+- on a line of one of the review's hunks, it sits under that line as any comment does;
+- on a line the diff does not show, the diff gains a hunk of the unchanged lines around
+  it, headed `lines around a comment`. The gaps beside it expand like any other;
+- in a file the review does not change, the file is added to the diff and to the file
+  list (marked `·` there, `[not changed]` in its header) with only such hunks.
+
+Those lines are not changes: `n` / `N` pass them, there is nothing in them to stage or
+discard, and they go when their last comment is deleted.
+
+A comment needs the review's version of the file, because its line number is one of that
+version's. On an older revision (after `Enter`, `p` or the history) `c` says so, and `w`
+goes back. A find-in-files hit opens the working tree's copy of the file; in a commit
+review that is the reviewed version unless the file was edited since, and then `c` says so.
+The code view shows the comments whose lines are the review's version's: not ones on the
+old side of the diff, and not ones made on a single older commit picked in the commit
+selector.
+
+**Limits.** Comments in the code view are line comments, one line each: file comments
+(`C`) and ranges (`V`) are written in the review. The code view needs a Git repository and
+is not offered for PR reviews, where the checkout may not be the PR's revision. Files over
+4 MB and binary files are named, not shown. The mouse wheel scrolls the pane under the
+pointer, and a click places the cursor, opens a file or picks a revision.
 
 ## Find in files
 

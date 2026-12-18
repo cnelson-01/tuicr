@@ -135,6 +135,63 @@ impl<'de> Deserialize<'de> for CommentType {
     }
 }
 
+/// The code a line comment was written on, as the reviewer saw it: the
+/// commented lines with a little of what stands around them. Kept with the
+/// comment so the export can quote it, and so a reader can still find the
+/// place once the file has moved on and the line numbers no longer match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeSnippet {
+    /// Line number of `lines[0]`, on the comment's side of the diff.
+    pub start: u32,
+    pub lines: Vec<String>,
+}
+
+impl CodeSnippet {
+    /// Lines of code kept above and below the commented ones.
+    pub const CONTEXT: u32 = 2;
+    /// Commented lines kept from each end of a long range.
+    pub const RANGE_EDGE: u32 = 6;
+
+    /// The snippet for `range` out of `numbered` lines (line number, text),
+    /// which must be in ascending order on one side of the diff. `None`
+    /// when the range's lines are not all there. Blank context lines at
+    /// either end are dropped.
+    pub fn around(range: LineRange, numbered: &[(u32, &str)]) -> Option<Self> {
+        let first = numbered.iter().position(|(n, _)| *n == range.start)?;
+        let last = numbered.iter().position(|(n, _)| *n == range.end)?;
+        if last < first || (last - first) as u32 != range.end - range.start {
+            return None;
+        }
+        let mut lo = first;
+        while lo > 0
+            && (first - lo) < Self::CONTEXT as usize
+            && numbered[lo - 1].0 + 1 == numbered[lo].0
+        {
+            lo -= 1;
+        }
+        let mut hi = last;
+        while hi + 1 < numbered.len()
+            && (hi - last) < Self::CONTEXT as usize
+            && numbered[hi + 1].0 == numbered[hi].0 + 1
+        {
+            hi += 1;
+        }
+        while lo < first && numbered[lo].1.trim().is_empty() {
+            lo += 1;
+        }
+        while hi > last && numbered[hi].1.trim().is_empty() {
+            hi -= 1;
+        }
+        Some(Self {
+            start: numbered[lo].0,
+            lines: numbered[lo..=hi]
+                .iter()
+                .map(|(_, text)| text.trim_end().to_string())
+                .collect(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineContext {
     pub new_line: Option<u32>,
@@ -192,6 +249,12 @@ pub struct Comment {
     /// comments are always shown.
     #[serde(default)]
     pub commit_id: Option<String>,
+    /// The code the comment was written on. `None` for review and file
+    /// comments, for comments added from the command line, and for session
+    /// JSON from before the field; the export fills it in from the loaded
+    /// diff when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<CodeSnippet>,
 }
 
 impl Comment {
@@ -209,6 +272,7 @@ impl Comment {
             remote_review_id: None,
             remote_comment_id: None,
             commit_id: None,
+            snippet: None,
         }
     }
 
@@ -232,6 +296,7 @@ impl Comment {
             remote_review_id: None,
             remote_comment_id: None,
             commit_id: None,
+            snippet: None,
         }
     }
 
@@ -262,6 +327,68 @@ impl Comment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn numbered(lines: &[(u32, &'static str)]) -> Vec<(u32, &'static str)> {
+        lines.to_vec()
+    }
+
+    #[test]
+    fn a_snippet_takes_two_lines_either_side_of_the_commented_one() {
+        let lines = numbered(&[
+            (10, "a"),
+            (11, "b"),
+            (12, "c"),
+            (13, "d"),
+            (14, "e"),
+            (15, "f"),
+            (16, "g"),
+        ]);
+
+        let snippet = CodeSnippet::around(LineRange::single(13), &lines).expect("line 13 is there");
+
+        assert_eq!(snippet.start, 11);
+        assert_eq!(snippet.lines, ["b", "c", "d", "e", "f"]);
+    }
+
+    #[test]
+    fn a_snippet_drops_blank_lines_at_its_ends_and_stops_at_a_break_in_the_numbers() {
+        // 20 and 21 are not neighbours of 30: another part of the file.
+        let lines = numbered(&[
+            (20, "far"),
+            (21, "away"),
+            (30, ""),
+            (31, "fn x() {"),
+            (32, "    body();  "),
+            (33, "}"),
+            (34, ""),
+        ]);
+
+        let range =
+            CodeSnippet::around(LineRange::new(31, 32), &lines).expect("the range is there");
+        assert_eq!(range.start, 31);
+        assert_eq!(range.lines, ["fn x() {", "    body();", "}"]);
+
+        let first = CodeSnippet::around(LineRange::single(30), &lines).expect("line 30 is there");
+        assert_eq!(first.start, 30, "the commented line stays even when blank");
+        assert_eq!(first.lines, ["", "fn x() {", "    body();"]);
+    }
+
+    #[test]
+    fn there_is_no_snippet_for_lines_that_are_not_all_there() {
+        let lines = numbered(&[(1, "a"), (2, "b"), (5, "e")]);
+
+        assert_eq!(CodeSnippet::around(LineRange::single(3), &lines), None);
+        assert_eq!(CodeSnippet::around(LineRange::new(2, 5), &lines), None);
+    }
+
+    #[test]
+    fn a_comment_without_a_snippet_reads_and_writes_as_it_always_did() {
+        let comment = Comment::new("note".to_string(), CommentType::None, None);
+        let json = serde_json::to_string(&comment).unwrap();
+        assert!(!json.contains("snippet"), "{json}");
+        let back: Comment = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.snippet, None);
+    }
 
     mod line_range_tests {
         use super::*;

@@ -1106,10 +1106,21 @@ pub fn map_code_view_mode(key: KeyEvent, leader_key: char) -> Action {
         (KeyCode::Char('p'), KeyModifiers::NONE) => Action::CodeView(BeforeChange),
         (KeyCode::Char('o'), KeyModifiers::NONE) => Action::CodeView(OpenCommit),
         (KeyCode::Char('w'), KeyModifiers::NONE) => Action::CodeView(ShowBase),
-        (KeyCode::Char('y'), KeyModifiers::NONE) => Action::CodeView(CopyCommit),
+        (KeyCode::Char('Y'), _) => Action::CodeView(CopyCommit),
         (KeyCode::Char('H'), _) => Action::CodeView(History),
-        (KeyCode::Char('f'), KeyModifiers::NONE) => Action::CodeView(GoToFile),
+        // As in the review: `f` finds in every file, `*` the word here.
+        // Going to a file by name is `F`.
+        (KeyCode::Char('f'), KeyModifiers::NONE) => Action::FindInFiles,
+        (KeyCode::Char('F'), _) => Action::CodeView(GoToFile),
+        (KeyCode::Char('*'), _) => Action::FindWord,
         (KeyCode::Char('e'), KeyModifiers::NONE) => Action::EditFile,
+
+        // Comments, with the review's keys: write, edit, `dd` deletes,
+        // `y` copies the whole review (the line's commit id is `Y`).
+        (KeyCode::Char('c'), KeyModifiers::NONE) => Action::AddLineComment,
+        (KeyCode::Char('i'), KeyModifiers::NONE) => Action::EditComment,
+        (KeyCode::Char('d'), KeyModifiers::NONE) => Action::PendingDCommand,
+        (KeyCode::Char('y'), KeyModifiers::NONE) => Action::ExportToClipboard,
 
         (KeyCode::Char(':'), _) => Action::EnterCommandMode,
         (KeyCode::Char('/'), _) => Action::EnterSearchMode,

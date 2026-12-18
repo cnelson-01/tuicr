@@ -41,6 +41,11 @@ pub struct FileReview {
     pub reviewed_hunks: BTreeSet<String>,
     #[serde(default)]
     pub content_hash: Option<u64>,
+    /// The review does not change this file: it is here because a comment
+    /// was written on it in the code view. Cleared when a later diff
+    /// brings the file in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_change: bool,
 }
 
 impl FileReview {
@@ -53,6 +58,7 @@ impl FileReview {
             line_comments: HashMap::new(),
             reviewed_hunks: BTreeSet::new(),
             content_hash: Some(content_hash),
+            outside_change: false,
         }
     }
 
@@ -188,6 +194,11 @@ impl ReviewSession {
         if let Some(review) = self.files.get_mut(&path) {
             let invalidated = Self::file_review_is_invalidated(review, content_hash);
             review.content_hash = Some(content_hash);
+            if review.outside_change {
+                // The review changes the file now.
+                review.outside_change = false;
+                review.status = status;
+            }
             if invalidated {
                 review.reviewed = false;
             }
@@ -198,7 +209,23 @@ impl ReviewSession {
         false
     }
 
+    /// Register a file the review does not change, so a comment made on it
+    /// in the code view has somewhere to live. A file the review already
+    /// has is left as it is.
+    pub fn add_file_outside_change(&mut self, path: PathBuf) {
+        self.files.entry(path.clone()).or_insert_with(|| {
+            let mut review = FileReview::new(path, FileStatus::Modified, 0);
+            review.outside_change = true;
+            review
+        });
+    }
+
     pub fn add_diff_file(&mut self, file: &DiffFile) -> bool {
+        if file.is_comment_context() {
+            // Not a change: the file is listed for its comments.
+            self.add_file_outside_change(file.display_path().clone());
+            return false;
+        }
         let path = file.display_path().clone();
         let invalidated = self.add_file(path.clone(), file.status, file.content_hash);
         if let Some(review) = self.files.get_mut(&path) {
@@ -230,6 +257,10 @@ impl ReviewSession {
     /// Register a transient filtered diff without dropping hunk keys that
     /// belong to the broader persisted review scope.
     pub fn add_diff_file_preserving_hunks(&mut self, file: &DiffFile) -> bool {
+        if file.is_comment_context() {
+            self.add_file_outside_change(file.display_path().clone());
+            return false;
+        }
         self.add_file(file.display_path().clone(), file.status, file.content_hash)
     }
 
@@ -281,6 +312,24 @@ impl ReviewSession {
             }
         }
         false
+    }
+
+    /// The comment with this id, wherever it is stored.
+    pub fn comment_mut(&mut self, comment_id: &str) -> Option<&mut Comment> {
+        if let Some(at) = self.review_comments.iter().position(|c| c.id == comment_id) {
+            return self.review_comments.get_mut(at);
+        }
+        self.files.values_mut().find_map(|review| {
+            let FileReview {
+                file_comments,
+                line_comments,
+                ..
+            } = review;
+            file_comments
+                .iter_mut()
+                .chain(line_comments.values_mut().flatten())
+                .find(|c| c.id == comment_id)
+        })
     }
 
     pub(crate) fn find_comment_by_id(&self, comment_id: &str) -> Option<CommentLocation> {
@@ -1093,6 +1142,7 @@ mod tests {
                 line_comments: HashMap::new(),
                 reviewed_hunks: BTreeSet::new(),
                 content_hash: None,
+                outside_change: false,
             },
         );
 

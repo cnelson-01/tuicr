@@ -119,6 +119,9 @@ pub struct ExportConfig {
     pub legend: Option<bool>,
     /// Whether to emit the `## Session: <slug>` header.
     pub session_header: Option<bool>,
+    /// Whether to quote, under each line comment, the code it was written
+    /// on, and to say which version of the files the line numbers count.
+    pub code_context: Option<bool>,
 }
 
 impl ExportConfig {
@@ -152,6 +155,10 @@ impl ExportConfig {
 
     pub fn session_header(&self) -> bool {
         self.session_header.unwrap_or(true)
+    }
+
+    pub fn code_context(&self) -> bool {
+        self.code_context.unwrap_or(true)
     }
 }
 
@@ -398,6 +405,7 @@ const EXPORT_KNOWN_KEYS: &[&str] = &[
     "remote_comments_header",
     "legend",
     "session_header",
+    "code_context",
 ];
 
 const LSP_KNOWN_KEYS: &[&str] = &[
@@ -846,6 +854,7 @@ fn parse_export(value: &Value, warnings: &mut Vec<String>) -> Option<ExportConfi
         ),
         legend: read_section_bool(table, "export", "legend", warnings),
         session_header: read_section_bool(table, "export", "session_header", warnings),
+        code_context: read_section_bool(table, "export", "code_context", warnings),
     };
 
     if cfg == ExportConfig::default() {

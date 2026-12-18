@@ -148,6 +148,10 @@ impl App {
     pub(in crate::app) fn sort_files_by_directory(&mut self, reset_position: bool) {
         use std::collections::BTreeMap;
 
+        // Every loader passes through here with its new `diff_files`, before
+        // anything is laid out: the place to add the lines that comments
+        // outside the review's hunks sit on (`code_comments.rs`).
+        self.install_comment_context();
         self.file_line_count_cache.clear();
 
         let current_path = if !reset_position {

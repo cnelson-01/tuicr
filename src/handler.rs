@@ -708,6 +708,9 @@ fn handle_copy_pr_url(app: &mut App) {
 /// Export review: either to clipboard or set pending stdout output based on app.output_to_stdout.
 /// When output_to_stdout is true, stores the content and sets should_quit.
 fn handle_export(app: &mut App) {
+    // Comments that came without the code they sit on (the command line,
+    // an older session) get it from the loaded diff where it still fits.
+    app.fill_comment_snippets();
     let slug = app.session_slug();
     if app.output_to_stdout {
         match generate_export_content(
@@ -2165,6 +2168,7 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
                 app.sessions_tab_delete_selected();
             }
             if let Some(app::ConfirmAction::CopyAndQuit) = app.pending_confirm {
+                app.fill_comment_snippets();
                 let slug = app.session_slug();
                 if app.output_to_stdout {
                     match generate_export_content(
@@ -2550,6 +2554,11 @@ pub fn handle_code_view_action(app: &mut App, action: Action) {
         Action::ToggleFocusReverse => app.code_view_cycle_focus(false),
         Action::SubmitInput => app.code_view_enter(),
         Action::EditFile => app.code_view_edit(),
+        Action::AddLineComment => app.code_view_add_comment(),
+        Action::EditComment => app.code_view_edit_comment(),
+        Action::ExportToClipboard => handle_export(app),
+        Action::FindInFiles => app.start_find_prompt(),
+        Action::FindWord => app.find_word_under_cursor(),
         Action::EnterCommandMode => app.enter_command_mode(),
         Action::EnterSearchMode if focus == CodeFocus::Tree => app.code_view_filter_start(),
         Action::EnterSearchMode => app.enter_search_mode(),

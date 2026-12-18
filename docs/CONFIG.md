@@ -84,6 +84,7 @@ comments_header = "## Local tuicr Comments"
 remote_comments_header = "## Existing GitHub Comments"
 legend = true
 session_header = true
+code_context = true
 
 [lsp]
 enabled = true
@@ -349,7 +350,7 @@ submissions.
 
 Settings under the `[export]` section control the Markdown that `y` and `:clip` copy to the clipboard, and that `--stdout` prints. They do not affect reviews you push to a forge with `:submit`; see [Forge](#forge) for those.
 
-Every key defaults to what tuicr has always emitted, so your exports stay byte-identical until you set one. Setting a string key to `""` omits that line along with the blank line after it:
+Setting a string key to `""` omits that line along with the blank line after it:
 
 ```toml
 [export]
@@ -367,6 +368,7 @@ comments_header = "## Comments"
 | `remote_comments_header` | `## Existing GitHub Comments`                                                | Heading above unresolved forge threads. Appears only in pull request mode. Set to `""` to omit it.                                          |
 | `legend`                 | `true`                                                                       | Emit the `Comment types:` legend. Takes precedence over the top-level `export_legend` key when set.                                         |
 | `session_header`         | `true`                                                                       | Emit the `## Session: <slug>` header naming the session. Set to `false` for agents that treat it as noise.                                  |
+| `code_context`           | `true`                                                                       | Quote, under each line comment, the code it was written on (the commented lines marked `>`, two lines around them), and say once which version of the files the line numbers count. Set to `false` for the bare `file:line - text` list. |
 
 The example above produces an export that opens directly on the comment list:
 

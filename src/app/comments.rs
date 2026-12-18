@@ -584,6 +584,10 @@ impl App {
     /// where it means that, `:clip` where `y` is taken (the log and the
     /// commit selector copy a hash with it).
     pub fn copy_review_key(&self) -> &'static str {
+        if self.code_view_active() {
+            // `y` copies the review there too.
+            return "y";
+        }
         let y_copies_review = !self.log_pane_focused()
             && matches!(
                 self.focused_panel,
@@ -792,7 +796,7 @@ impl App {
         true
     }
 
-    fn delete_comment(&mut self, location: &CommentLocation) -> bool {
+    pub(in crate::app) fn delete_comment(&mut self, location: &CommentLocation) -> bool {
         if !self.session.remove_comment(location) {
             return false;
         }
@@ -804,6 +808,8 @@ impl App {
         self.dirty = true;
         self.set_message(message);
         self.rebuild_annotations();
+        // The lines the diff showed only for this comment go with it.
+        self.resync_comment_context();
         true
     }
 
@@ -816,6 +822,7 @@ impl App {
 
         self.dirty = true;
         self.rebuild_annotations();
+        self.resync_comment_context();
         let msg = match (cleared, unreviewed) {
             (0, n) => format!("Unreviewed {n} files"),
             (c, 0) => format!("Cleared {c} comments"),
@@ -1033,6 +1040,15 @@ impl App {
         {
             self.input_mode = InputMode::CommitSelect;
         }
+        // A comment written in the code view gives the keys back to it.
+        if std::mem::replace(&mut self.comment_return_mode, InputMode::Normal)
+            == InputMode::CodeView
+            && self.code_view.is_some()
+            && self.input_mode == InputMode::Normal
+        {
+            self.input_mode = InputMode::CodeView;
+        }
+        self.comment_path = None;
         self.comment_buffer.clear();
         self.comment_cursor = 0;
         self.comment_preferred_column = None;
@@ -1071,7 +1087,7 @@ impl App {
                 comment.content = content.clone();
                 comment.comment_type = self.comment_type.clone();
                 message = "Review comment updated".to_string();
-            } else if let Some(path) = self.current_file_path().cloned()
+            } else if let Some(path) = self.comment_target_path()
                 && let Some(review) = self.session.get_file_mut(&path)
             {
                 if let Some(comment) = review
@@ -1117,7 +1133,23 @@ impl App {
                 Ok(_) => "Review comment added".to_string(),
                 Err(e) => format!("Error: Could not save comment: {e}"),
             };
-        } else if let Some(path) = self.current_file_path().cloned() {
+        } else if let Some(path) = self.comment_target_path() {
+            let from_code_view = self.comment_path.is_some();
+            if from_code_view {
+                // Any file of the project can be commented on there; one
+                // the review does not change is registered for it.
+                self.session.add_file_outside_change(path.clone());
+            }
+            // The code under the comment, kept for the export.
+            let spot = match (self.comment_is_file_level, self.comment_line_range) {
+                (true, _) => None,
+                (false, Some(spot)) => Some(spot),
+                (false, None) => self
+                    .comment_line
+                    .map(|(line, side)| (LineRange::single(line), side)),
+            };
+            let snippet =
+                spot.and_then(|(range, side)| self.snippet_for_new_comment(&path, range, side));
             let (target, success_message) = if self.comment_is_file_level {
                 (
                     CommentTarget::File { path },
@@ -1147,10 +1179,21 @@ impl App {
                 content,
                 comment_type: self.comment_type.clone(),
                 author: self.username.clone(),
-                commit_id: self.commit_id_for_new_comment(),
+                // A code view comment counts lines of the review's newest
+                // version whatever the commit selector shows.
+                commit_id: if from_code_view {
+                    None
+                } else {
+                    self.commit_id_for_new_comment()
+                },
             };
             message = match add_comment_to_session(&mut self.session, request) {
-                Ok(_) => success_message,
+                Ok(comment) => {
+                    if let Some(stored) = self.session.comment_mut(&comment.id) {
+                        stored.snippet = snippet;
+                    }
+                    success_message
+                }
                 Err(e) => format!("Error: Could not save comment: {e}"),
             };
         }
@@ -1175,6 +1218,7 @@ impl App {
             self.set_message(message);
         }
         self.rebuild_annotations();
+        self.resync_comment_context();
 
         self.exit_comment_mode();
     }

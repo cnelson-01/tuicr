@@ -587,6 +587,8 @@ impl App {
         self.diff_files = diff_files;
         self.reset_persisted_session_tracking()?;
         self.rebuild_annotations();
+        // The lines the diff shows for comments are this session's now.
+        self.resync_comment_context();
         Ok(())
     }
 

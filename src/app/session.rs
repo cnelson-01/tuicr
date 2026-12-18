@@ -257,6 +257,8 @@ impl App {
         self.observe_persisted_session(Some(path), Some(state), || Ok(latest))?;
         if changed > 0 {
             self.rebuild_annotations();
+            // A comment that arrived on a line no hunk shows gets its lines.
+            self.resync_comment_context();
         }
         let after_count = Self::comment_count(&self.session);
         Ok(PersistedReload {

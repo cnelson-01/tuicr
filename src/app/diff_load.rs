@@ -1836,11 +1836,12 @@ fn file_fingerprint(file: &DiffFile) -> u64 {
 /// compares two lists as sets, which is required because the stored list is
 /// sorted by directory and a freshly fetched one is not (see
 /// `sort_files_by_directory`).
-/// Commit messages are synthetic and never returned by a VCS diff fetch.
+/// Commit messages are synthetic and never returned by a VCS diff fetch, and
+/// neither are the files listed only for the comments on them.
 fn diff_files_fingerprint(files: &[DiffFile]) -> u64 {
     let mut per_file: Vec<u64> = files
         .iter()
-        .filter(|file| !file.is_commit_message)
+        .filter(|file| !file.is_commit_message && !file.is_comment_context())
         .map(file_fingerprint)
         .collect();
     per_file.sort_unstable();

@@ -532,11 +532,29 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
-                "  a  w  y   ",
+                "  a  w  Y   ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw(
                 "Blame gutter on/off / back to the review's revision / copy the line's commit id",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  c  i  dd  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Comment on the cursor line (any file; the diff shows it too) / edit / delete it",
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  f  *  y   ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(
+                "Find in files / find a word of the line everywhere (follow a function) / copy the review",
             ),
         ]),
         Line::from(vec![
@@ -550,7 +568,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
-                "  f  /  :N  ",
+                "  F  /  :N  ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw(

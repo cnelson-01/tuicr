@@ -3,6 +3,8 @@
 //! the file's history underneath when it is open. State and behaviour are
 //! in `app/code_view.rs`.
 
+use std::collections::BTreeMap;
+
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
@@ -16,7 +18,10 @@ use crate::app::{
     App, CodeDoc, CodeFocus, CodeView, DocBody, FileBlame, TreeRow, compact_age,
     highlight_for_frame,
 };
+use crate::model::LineRange;
 use crate::theme::Theme;
+use crate::ui::comment_panel;
+use crate::ui::diff_view::comment_type_presentation;
 use crate::ui::styles;
 use crate::ui::text_utils::{apply_search_highlight_pairs, wrap_spans};
 use crate::vcs::BlameLine;
@@ -106,6 +111,87 @@ pub(super) fn pad_row(
     Line::from(spans)
 }
 
+/// Narrower than this the code column has no room for a comment box.
+const NOTE_MIN_WIDTH: usize = 24;
+
+/// What is drawn under lines of the open file: the review's comments on
+/// them, and the comment being written.
+#[derive(Default)]
+struct DocNotes {
+    /// By 0-based line, the rows under it, as wide as the code column.
+    rows: BTreeMap<usize, Vec<Line<'static>>>,
+    /// The text cursor of the comment being written: its line, the row
+    /// among that line's notes, and the column in that row.
+    cursor: Option<(usize, usize, u16)>,
+}
+
+/// Build the comment boxes of the open file, `width` columns wide: the
+/// same boxes the diff draws, and the same editor for the one being
+/// written (`c`) or edited (`i`).
+fn doc_notes(app: &App, width: usize) -> DocNotes {
+    let mut notes = DocNotes::default();
+    if width < NOTE_MIN_WIDTH {
+        return notes;
+    }
+    let Some(doc) = app.code_view.as_ref().and_then(|view| view.doc.as_ref()) else {
+        return notes;
+    };
+    let composing = app.commenting_in_code_view() && app.comment_path.as_ref() == Some(&doc.path);
+    let editing = if composing {
+        app.editing_comment_id.as_deref()
+    } else {
+        None
+    };
+    let editor = |range: LineRange| {
+        comment_panel::format_comment_input_lines(
+            &app.theme,
+            comment_type_presentation(app, &app.comment_type),
+            &app.comment_buffer,
+            app.comment_cursor,
+            Some(range),
+            editing.is_some(),
+            width,
+            app.comment_vim_mode_label()
+                .as_ref()
+                .map(|(text, wide)| (text.as_str(), *wide)),
+            app.supports_keyboard_enhancement,
+        )
+    };
+    let mut editor_placed = false;
+    for (line, comment) in app.code_view_comments() {
+        let range = comment
+            .line_range
+            .unwrap_or(LineRange::single(line as u32 + 1));
+        let rows = notes.rows.entry(line).or_default();
+        if editing == Some(comment.id.as_str()) {
+            let (lines, cursor) = editor(range);
+            notes.cursor = Some((line, rows.len() + cursor.line_offset, cursor.column));
+            rows.extend(lines);
+            editor_placed = true;
+        } else {
+            rows.extend(comment_panel::format_comment_lines(
+                &app.theme,
+                comment_type_presentation(app, &comment.comment_type),
+                &comment.content,
+                Some(range),
+                width,
+                (comment.author != app.username).then_some(comment.author.as_str()),
+            ));
+        }
+    }
+    if composing
+        && !editor_placed
+        && let Some((line, _)) = app.comment_line
+    {
+        let at = line.saturating_sub(1) as usize;
+        let rows = notes.rows.entry(at).or_default();
+        let (lines, cursor) = editor(LineRange::single(line));
+        notes.cursor = Some((at, rows.len() + cursor.line_offset, cursor.column));
+        rows.extend(lines);
+    }
+    notes
+}
+
 pub(super) fn render_code_view(frame: &mut Frame, app: &mut App, area: Rect) {
     let highlighter = app.theme.syntax_highlighter();
     let tree_pct = app.file_list_pct;
@@ -184,6 +270,21 @@ pub(super) fn render_code_view(frame: &mut Frame, app: &mut App, area: Rect) {
         let width = usize::from(code_text.width);
         width.saturating_sub(DocGutter::new(view, doc, width).width())
     });
+    // The comments under the file's lines take rows of the window, so they
+    // are laid out before the scroll position is settled.
+    let notes = doc_notes(app, text_width);
+    let Some(view) = app.code_view.as_mut() else {
+        return;
+    };
+    if let Some(doc) = view.doc.as_mut() {
+        doc.set_note_rows(
+            notes
+                .rows
+                .iter()
+                .map(|(line, rows)| (*line, rows.len()))
+                .collect(),
+        );
+    }
     view.set_viewports(
         usize::from(tree_list.height),
         (usize::from(code_text.height), text_width),
@@ -201,10 +302,12 @@ pub(super) fn render_code_view(frame: &mut Frame, app: &mut App, area: Rect) {
     if tree_width > 0 {
         render_tree(frame, theme, view, tree_rect, tree_inner, tree_list);
     }
-    render_doc(frame, theme, view, code_rect, code_text);
+    let text_cursor = render_doc(frame, theme, view, code_rect, code_text, &notes);
     if history_height > 0 {
         render_history(frame, theme, view, history_rect, history_inner);
     }
+    // Where the terminal's cursor goes while a comment is being written.
+    app.comment_cursor_screen_pos = text_cursor;
 }
 
 fn pane_block<'a>(theme: &Theme, title: Line<'a>, focused: bool) -> Block<'a> {
@@ -432,7 +535,16 @@ impl DocGutter {
     }
 }
 
-fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, text: Rect) {
+/// Draw the open file. Returns the screen position of the text cursor of a
+/// comment being written, when its row is on screen.
+fn render_doc(
+    frame: &mut Frame,
+    theme: &Theme,
+    view: &CodeView,
+    rect: Rect,
+    text: Rect,
+    notes: &DocNotes,
+) -> Option<(u16, u16)> {
     let focused = view.focus == CodeFocus::Code;
     let title_room = usize::from(rect.width.saturating_sub(2));
     let Some(doc) = view.doc.as_ref() else {
@@ -444,14 +556,14 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
             Paragraph::new(vec![
                 Line::default(),
                 Line::from(Span::styled(
-                    "Pick a file in the tree, or press f to go to one by name",
+                    "Pick a file in the tree, or press F to go to one by name",
                     styles::dim_style(theme),
                 )),
             ])
             .alignment(Alignment::Center),
             text,
         );
-        return;
+        return None;
     };
     frame.render_widget(
         pane_block(theme, doc_title(theme, view, doc, title_room), focused),
@@ -485,7 +597,7 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
         );
         frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), text);
         render_details(frame, theme, view, doc, details);
-        return;
+        return None;
     }
 
     let blame = view.doc_blame();
@@ -502,6 +614,30 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
     let top = doc.scroll;
     let height = usize::from(text.height);
     let mut rows: Vec<Line> = Vec::with_capacity(height);
+    let mut text_cursor: Option<(u16, u16)> = None;
+    // The comments on line `idx`, under its text and clear of the gutter.
+    let gutter_width = gutter.width();
+    let mut push_notes = |rows: &mut Vec<Line>, idx: usize| {
+        let Some(boxes) = notes.rows.get(&idx) else {
+            return;
+        };
+        for (at, line) in boxes.iter().enumerate() {
+            if rows.len() >= height {
+                break;
+            }
+            if let Some((cursor_line, cursor_row, column)) = notes.cursor
+                && (cursor_line, cursor_row) == (idx, at)
+            {
+                text_cursor = Some((
+                    text.x + gutter_width as u16 + column,
+                    text.y + rows.len() as u16,
+                ));
+            }
+            let mut spans = vec![Span::raw(" ".repeat(gutter_width))];
+            spans.extend(line.spans.iter().cloned());
+            rows.push(Line::from(spans));
+        }
+    };
     for idx in top..doc.lines.len() {
         if rows.len() >= height {
             break;
@@ -614,6 +750,7 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
                 row.extend(code.into_iter().map(on_row));
                 rows.push(pad_row(row, gutter.width() + used, width, line_style));
             }
+            push_notes(&mut rows, idx);
             continue;
         }
         let cut_right = doc.lines[idx].width() > doc.h_scroll + text_width;
@@ -626,9 +763,11 @@ fn render_doc(frame: &mut Frame, theme: &Theme, view: &CodeView, rect: Rect, tex
             used = text_width;
         }
         rows.push(pad_row(spans, gutter.width() + used, width, line_style));
+        push_notes(&mut rows, idx);
     }
     frame.render_widget(Paragraph::new(rows), text);
     render_details(frame, theme, view, doc, details);
+    text_cursor
 }
 
 /// The blame gutter's cell for line `idx`: `date author` on the first line

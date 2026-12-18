@@ -35,7 +35,8 @@
 - A code view for reading around the change (`;v`): the whole file with an annotate gutter,
   the project's folder tree beside it and the file's history underneath. `Enter` on a line
   shows the file as of the commit that last changed it, `Ctrl-o` jumps back, `q` returns to
-  the review.
+  the review. `f` finds in every file and `*` follows the word on the line, and `c` comments
+  on any line of any file: the diff then shows that line too, with the code around it.
 - C/C++ code intelligence in the diff through clangd: go to definition, find usages and
   symbol info for a symbol on the cursor line (`;d` / `;u` / `;i`). clangd starts on first
   use and writes nothing into the repository: its index, and the compile database
@@ -216,17 +217,29 @@ built with `git diff base..head` after fetching the change's patch-set ref. See
 ### To your coding agent
 
 `y` or `:clip` copies a structured markdown block to your clipboard. Each comment has a number
-and a file/line anchor: 
+and a file/line anchor, and a line comment quotes the code it was written on:
 
-```markdown
+````markdown
 I reviewed your code and have the following comments. Please address them.
+
+Line numbers are for the working tree as it was when the comments were written. Each comment
+quotes the code it was written on, `>` marking the commented lines; if that code has since
+moved, find it by its text.
 
 1. `src/auth.rs` - Consider adding unit tests
 2. `src/auth.rs:42` - Magic number should be a named constant
-3. `src/auth.rs:50-55` - This block could be refactored
-```
+   ```
+     40: fn session_ttl() -> Duration {
+     41:     // one day
+   > 42:     Duration::from_secs(86400)
+     43: }
+   ```
+````
 
-Paste it back to any coding agent (Claude, Codex, Cursor, etc).
+Paste it back to any coding agent (Claude, Codex, Cursor, etc). The quoted code is what keeps
+a terse comment ("should be >=") pointing at the right line once the agent, or you, have
+edited the file and the line numbers have moved. `[export] code_context = false` gives the
+bare list ([docs/CONFIG.md](docs/CONFIG.md#export)).
 
 For an agent-driven workflow where your agent opens tuicr in a cmux, Rex, tmux, Zellij, or
 Herdr split pane, see [skills/tuicr/SKILL.md](skills/tuicr/SKILL.md).

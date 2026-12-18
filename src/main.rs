@@ -879,6 +879,11 @@ fn main() -> anyhow::Result<()> {
                                 );
                                 continue;
                             }
+                            if app.input_mode == InputMode::CodeView {
+                                // The comment under the code view's cursor.
+                                app.code_view_delete_comment();
+                                continue;
+                            }
                             if app.input_mode == InputMode::Summary {
                                 if !app.delete_selected_summary_comment() {
                                     app.set_warning(

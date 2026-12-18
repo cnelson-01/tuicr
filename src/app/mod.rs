@@ -1575,6 +1575,15 @@ pub struct App {
     pub mouse_drag_active: bool,
     /// Line range for range comments (used when creating comments from visual selection)
     pub comment_line_range: Option<(LineRange, LineSide)>,
+    /// The file the comment being written belongs to when that is not the
+    /// diff's current file: a comment written in the code view.
+    pub comment_path: Option<PathBuf>,
+    /// The mode the comment editor gives the keys back to: the review, or
+    /// the code view when the comment was started there.
+    pub comment_return_mode: InputMode,
+    /// What the diff shows beyond the review's own hunks because a comment
+    /// sits there (`src/app/code_comments.rs`).
+    pub(crate) comment_context: code_comments::CommentContext,
 
     // Commit selection state
     pub commit_list: Vec<CommitInfo>,
@@ -2447,6 +2456,7 @@ mod blame;
 mod branch_moves;
 mod branches;
 mod changes_pane;
+mod code_comments;
 mod code_view;
 mod coloring;
 mod comment_vim;
