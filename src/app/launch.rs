@@ -47,6 +47,9 @@ pub struct LaunchSettings {
     pub recent_repos_path: Option<PathBuf>,
     /// Whether a main loop is polling the status probe (`status_probe.rs`).
     pub background_status_probe: bool,
+    /// Where find-in-files indexes are kept, or `None` to keep none
+    /// (`find_index = false`, or no cache directory).
+    pub find_index_dir: Option<PathBuf>,
 }
 
 impl Default for LaunchSettings {
@@ -65,6 +68,7 @@ impl Default for LaunchSettings {
             pr_comments_visibility: None,
             recent_repos_path: None,
             background_status_probe: false,
+            find_index_dir: None,
         }
     }
 }
@@ -179,6 +183,7 @@ impl App {
         // `git status` to open.
         self.background_status_probe = settings.background_status_probe;
         self.recent_repos_path = settings.recent_repos_path.clone();
+        self.find_index_dir = settings.find_index_dir.clone();
 
         // Config-driven defaults
         if let Some(cfg) = settings.config.as_ref() {

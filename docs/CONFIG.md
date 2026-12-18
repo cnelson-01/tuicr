@@ -49,6 +49,7 @@ tree_width = 20
 wrap_style = "gutter"
 relative_line_numbers = false
 ide_colors = true
+find_index = true
 cursor_line = true
 search_highlight = true
 transparent_background = true
@@ -132,6 +133,7 @@ background_index = true
 | `wrap_style`               | `gutter`     | Where wrapped unified diff rows continue: `gutter` (default) keeps wrapped content after the line-number gutter, leaving continuation rows without a line number or change bar; `flow` wraps from the left edge. |
 | `relative_line_numbers`    | `false`      | Show gutter numbers as rendered-row distances from the cursor; the cursor line keeps its own line number. Toggle with `:set relativenumber!`.              |
 | `ide_colors`               | `true`       | Side-by-side change colours by kind of change, as an IDE diff shows them: a removed line and the line that replaced it share the theme's edit colour (blue in most themes) with the changed words brighter, a line that was only added is green, one that was only removed is neutral grey, and the colour runs through the line-number gutter. `false` colours by side: old red, new green, with a `▌` marker. Toggle with `:set idecolors!`. |
+| `find_index`               | `true`       | Keep an index of each repository for find in files (`:find`, `f`, `*`), so that only the first search reads every file. The index is a cache under the user cache directory (`…/tuicr/find-index/`, one directory per checkout; about 140 MB for the Linux kernel, a few kilobytes for a small project), never inside the repository, and can be deleted at any time. `false` searches with `rg` / `git grep` every time. |
 | `cursor_line`              | `true`       | Highlight the current cursor line and visual selection.                                                                                                    |
 | `search_highlight`         | `true`       | Highlight `/` search matches in the diff view. Clear at runtime with `Esc`; a new `/` search shows them again.                                             |
 | `transparent_background`   | `true`       | Let the terminal background show through panels. `false` paints the theme's `panel_bg`.                                                                    |

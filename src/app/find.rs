@@ -10,6 +10,10 @@
 //! at once while the search runs again behind them. `<leader>m` /
 //! `<leader>M` step through the hits without the list.
 //!
+//! Only the first search of a repository goes to `rg` / `git grep`: it
+//! starts the build of a trigram index (`find_index.rs`), and from then on
+//! a search reads only the files that can hold the query, or have changed.
+//!
 //! The same view lists code-intelligence results (`src/app/lsp.rs`):
 //! [`ResultList`] gives it a title in place of the search header.
 
@@ -21,7 +25,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{App, ChoiceOption, ChoicePrompt, ChoiceThen, InputMode};
+use super::{App, ChoiceOption, ChoicePrompt, ChoiceThen, InputMode, find_index};
 use crate::editor::EditorTarget;
 use crate::lsp::symbol::{Ident, candidates, identifiers};
 use crate::model::LineSide;
@@ -170,6 +174,10 @@ pub(crate) fn parse_grep_line(line: &str) -> Option<FindHit> {
 pub(crate) struct FindDone {
     tool: &'static str,
     truncated: bool,
+    /// Files whose hits are to be dropped: an index search reports its
+    /// own answer before it has checked the tree, and these turned out to
+    /// be deleted or ignored since.
+    retract: Vec<PathBuf>,
 }
 
 /// What the search worker sends: hits as they are read, then the end.
@@ -229,11 +237,17 @@ fn stream_search(
     root: &Path,
     query: &str,
     word: bool,
+    index: Option<&Path>,
     child_slot: &Mutex<Option<Child>>,
     cancel: &AtomicBool,
     tx: &Sender<FindEvent>,
 ) -> std::result::Result<FindDone, String> {
     let case_insensitive = !word && query.chars().all(|c| !c.is_uppercase());
+    if let Some(index) = index
+        && let Some(done) = search_index(root, index, query, word, case_insensitive, cancel, tx)
+    {
+        return Ok(done);
+    }
     let mut rg_args = vec![
         "--line-number",
         "--column",
@@ -349,14 +363,80 @@ fn stream_search(
         let ok = stopped_early || matches!(code, Some(0 | 1));
         crate::git_console::record(&logged, code, ok, started.elapsed(), &stderr);
     }
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        tool,
+        hits = count,
+        "find with a tool"
+    );
     if stopped_early || matches!(code, Some(0 | 1)) {
-        Ok(FindDone { tool, truncated })
+        Ok(FindDone {
+            tool,
+            truncated,
+            retract: Vec::new(),
+        })
     } else {
         Err(format!("{tool} failed: {}", stderr.trim()))
     }
 }
 
-fn spawn_find(root: PathBuf, query: String, word: bool, holding: bool) -> FindJob {
+/// Search through the trigram index. `None` when there is no index to go
+/// by (the first search of a repository, which starts its build) or the
+/// index cannot be read: nothing was reported, and the search goes to the
+/// tools.
+fn search_index(
+    root: &Path,
+    index: &Path,
+    query: &str,
+    word: bool,
+    case_insensitive: bool,
+    cancel: &AtomicBool,
+    tx: &Sender<FindEvent>,
+) -> Option<FindDone> {
+    let matcher = find_index::Matcher::new(query, word, case_insensitive).ok()?;
+    let trigrams = find_index::query_trigrams(query, case_insensitive);
+    let started = Instant::now();
+    let searched = find_index::search(
+        root,
+        index,
+        &matcher,
+        &trigrams,
+        FIND_MAX_HITS,
+        cancel,
+        &mut |hits| tx.send(FindEvent::Hits(hits)).is_ok(),
+    );
+    match searched {
+        Ok((find_index::Outcome::Done { truncated, retract }, stats)) => {
+            tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                first_ms = stats.first_ms,
+                files = stats.files,
+                read = stats.read,
+                changed = stats.changed,
+                rebuilding = stats.rebuilding,
+                "find through the index"
+            );
+            Some(FindDone {
+                tool: "index",
+                truncated,
+                retract: retract.into_iter().map(PathBuf::from).collect(),
+            })
+        }
+        Ok((find_index::Outcome::NoIndex, _)) => None,
+        Err(err) => {
+            tracing::warn!(index = %index.display(), %err, "find index unreadable");
+            None
+        }
+    }
+}
+
+fn spawn_find(
+    root: PathBuf,
+    query: String,
+    word: bool,
+    holding: bool,
+    index: Option<PathBuf>,
+) -> FindJob {
     let (tx, rx) = channel();
     let child = Arc::new(Mutex::new(None));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -367,6 +447,7 @@ fn spawn_find(root: PathBuf, query: String, word: bool, holding: bool) -> FindJo
             &worker_root,
             &worker_query,
             word,
+            index.as_deref(),
             &worker_child,
             &worker_cancel,
             &tx,
@@ -467,7 +548,13 @@ impl App {
             ..FindState::default()
         };
         let holding = !self.find.hits.is_empty();
-        self.find_job = Some(spawn_find(root, query.to_string(), word, holding));
+        // A pull request review has no directory of its own to index.
+        let index = self
+            .find_index_dir
+            .as_deref()
+            .filter(|_| root.is_dir())
+            .map(|base| find_index::index_file(base, &root));
+        self.find_job = Some(spawn_find(root, query.to_string(), word, holding, index));
         self.input_mode = InputMode::FindResults;
     }
 
@@ -541,6 +628,13 @@ impl App {
                 return;
             }
         };
+        if !done.retract.is_empty() {
+            let gone = |hit: &FindHit| done.retract.contains(&hit.path);
+            self.find.hits.retain(|hit| !gone(hit));
+            if let Some(held) = job.holding.as_mut() {
+                held.retain(|hit| !gone(hit));
+            }
+        }
         // A selection the user moved stays on its hit through the sort; one
         // still at the top stays at the top.
         let selected = (self.find.selected > 0)

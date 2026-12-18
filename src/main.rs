@@ -385,6 +385,15 @@ fn main() -> anyhow::Result<()> {
         .as_ref()
         .and_then(|cfg| cfg.mouse)
         .unwrap_or(true);
+    // Find in files keeps an index per repository unless the config says
+    // not to (`find_index = false`).
+    let find_index_dir = config_outcome
+        .config
+        .as_ref()
+        .and_then(|cfg| cfg.find_index)
+        .unwrap_or(true)
+        .then(tuicr::app::find_index::default_base_dir)
+        .flatten();
     // Everything a fresh `App` is given that does not depend on the
     // repository: the repo switcher builds its apps from the same settings.
     let settings = LaunchSettings {
@@ -401,6 +410,7 @@ fn main() -> anyhow::Result<()> {
         // The loop below polls the worker, so the selector need not wait
         // on `git status` to open.
         background_status_probe: true,
+        find_index_dir,
     };
 
     // Set when the app is on another repository than the one around the

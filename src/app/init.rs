@@ -729,6 +729,7 @@ impl App {
             find: FindState::default(),
             find_job: None,
             find_cache: Vec::new(),
+            find_index_dir: None,
             lsp: LspState::default(),
             details: None,
             blame: BlameState::default(),

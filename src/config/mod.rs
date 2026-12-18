@@ -273,6 +273,9 @@ pub struct AppConfig {
     /// Side-by-side change colours by kind of change (modified / added /
     /// removed) and not by side. Default on.
     pub ide_colors: Option<bool>,
+    /// Keep a trigram index per repository so that only the first find in
+    /// files reads every file. Default on.
+    pub find_index: Option<bool>,
     pub export_legend: Option<bool>,
     pub cursor_line: Option<bool>,
     pub search_highlight: Option<bool>,
@@ -372,6 +375,7 @@ const KNOWN_KEYS: &[&str] = &[
     "wrap_style",
     "relative_line_numbers",
     "ide_colors",
+    "find_index",
     "export_legend",
     "cursor_line",
     "search_highlight",
@@ -740,6 +744,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         ),
         relative_line_numbers: read_bool(table, "relative_line_numbers", &mut warnings),
         ide_colors: read_bool(table, "ide_colors", &mut warnings),
+        find_index: read_bool(table, "find_index", &mut warnings),
         commit_order: read_enum(
             table,
             "commit_order",
@@ -1455,6 +1460,16 @@ mod tests {
             None
         );
         assert_eq!(outcome.warnings.len(), 1);
+    }
+
+    #[test]
+    fn should_parse_find_index() {
+        let outcome = parse_config("find_index = false\n");
+        assert_eq!(
+            outcome.config.as_ref().and_then(|cfg| cfg.find_index),
+            Some(false)
+        );
+        assert!(outcome.warnings.is_empty());
     }
 
     #[test]

@@ -1960,6 +1960,10 @@ pub struct App {
     pub(crate) find_job: Option<find::FindJob>,
     /// Finished searches, most recent first, shown at once when repeated.
     pub(crate) find_cache: Vec<find::CachedFind>,
+    /// Where the find-in-files indexes are kept (`find_index.rs`). `None`
+    /// searches with `rg` / `git grep` every time, which is what every
+    /// test gets unless it points this at a directory of its own.
+    pub find_index_dir: Option<PathBuf>,
     /// C/C++ code intelligence (`src/app/lsp.rs`). Holds nothing until the
     /// first lookup or `:lsp` command.
     pub lsp: LspState,
@@ -2499,6 +2503,7 @@ mod editor_target;
 mod fetch_all;
 mod file_filter;
 mod find;
+pub mod find_index;
 mod gaps;
 mod git_ops;
 mod history;

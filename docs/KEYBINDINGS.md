@@ -725,7 +725,19 @@ pointer, and a click places the cursor, opens a file or picks a revision.
 literally, case-insensitively unless it contains an uppercase letter; `:find -w <word>`
 matches the whole word, case and all. The results open at
 once and fill in as the search reads; it runs in the background, and a new search stops the
-one before. Once it finishes, the hits are sorted by file and line. The results take the
+one before. Once it finishes, the hits are sorted by file and line.
+
+Only the first search of a repository reads every file. It also starts building an index of
+the repository in the background (about two seconds for the Linux kernel's 96,000 files),
+and from then on a search reads just the files that can hold the text, plus any that are new
+or have changed since: the title names `index` in place of `rg`, and the first hits are on
+screen within milliseconds. Every search checks each file's modification time and size
+against the index, so edits, checkouts and new files are always seen; when many files have
+changed the index is rebuilt behind the search. The index is a cache outside the repository
+(`~/Library/Caches/tuicr/find-index/` on macOS, `~/.cache/tuicr/find-index/` on Linux;
+`TUICR_FIND_INDEX_DIR` overrides it), safe to delete, and `find_index = false` in the config
+turns it off. It covers what `rg` searches (`.gitignore`, `.ignore` and `.rgignore` are
+honoured, hidden and binary files left out), also on a machine without ripgrep. The results take the
 whole main area: the list on the left and, in a window at least 110 columns wide, the
 selected hit's file on the right, centred on its line with the match highlighted. The
 preview follows the selection as you move. `:def` / `:usages` lists show the same preview.

@@ -18,6 +18,7 @@ mod expand_gap_tests;
 mod fetch_all_tests;
 mod file_filter_tests;
 mod file_session_identity_tests;
+mod find_index_tests;
 mod find_source_line_tests;
 mod find_tests;
 mod git_ops_tests;
