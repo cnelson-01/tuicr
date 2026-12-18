@@ -23,8 +23,8 @@ pub(crate) mod traits;
 pub(crate) mod whitespace;
 
 pub use conflict::{
-    ConflictBlock, ConflictFile, ConflictResolution, ConflictSegment, apply_resolutions,
-    parse_conflict_file,
+    ConflictBlock, ConflictDetails, ConflictEntry, ConflictFile, ConflictResolution,
+    ConflictSegment, ConflictSide, ConflictStages, apply_resolutions, parse_conflict_file,
 };
 pub use file::FileBackend;
 pub use git::{GitBackend, GitBackendPreference};

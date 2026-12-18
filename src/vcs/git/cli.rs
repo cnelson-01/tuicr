@@ -467,16 +467,7 @@ impl VcsBackend for GitCliBackend {
         // `ls-files -u` lists unmerged index entries (one per stage); -z
         // avoids quoting of unusual paths.
         let output = run_git_command(&self.root_path, &["ls-files", "-u", "-z"])?;
-        let mut paths: Vec<PathBuf> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for entry in output.split('\0') {
-            let Some((_, path)) = entry.split_once('\t') else {
-                continue;
-            };
-            if seen.insert(path.to_string()) {
-                paths.push(PathBuf::from(path));
-            }
-        }
+        let (paths, stages) = super::conflict_paths::parse_unmerged(&output);
         if paths.is_empty() {
             return Ok(None);
         }
@@ -493,6 +484,7 @@ impl VcsBackend for GitCliBackend {
             ours_commit: commit_brief(&self.root_path, "HEAD"),
             theirs_commit,
             paths,
+            stages,
         }))
     }
 }

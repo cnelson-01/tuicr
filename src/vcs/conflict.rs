@@ -1,9 +1,164 @@
-//! Conflict-marker parsing and reconstruction for the merge conflict view.
+//! Conflict-marker parsing and reconstruction for the merge conflict view,
+//! and the index records of a conflicted path, for the conflicts that have
+//! no markers (a submodule, a path one side deleted, a file that is not
+//! text).
 //!
 //! Parses a working-tree file containing `<<<<<<<` / `=======` / `>>>>>>>`
 //! markers (optionally diff3-style `|||||||` base sections) into alternating
 //! common/conflict segments, and rebuilds file content after the user picks
 //! a resolution per conflict.
+
+/// Git's index mode for a submodule entry (a "gitlink").
+const SUBMODULE_MODE: u32 = 0o160000;
+/// Git's index mode for a symbolic link.
+const SYMLINK_MODE: u32 = 0o120000;
+
+/// What one side of a conflicted path holds in the index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ConflictEntry {
+    /// The side has no such path: it deleted it, or never had it.
+    #[default]
+    Absent,
+    /// A file or a symbolic link, with the mode git records for it.
+    Blob { mode: u32, id: String },
+    /// A submodule: the commit the superproject records for it.
+    Submodule { id: String },
+}
+
+impl ConflictEntry {
+    /// The entry for an index record of `mode` pointing at object `id`.
+    pub fn from_index(mode: u32, id: String) -> Self {
+        if mode == SUBMODULE_MODE {
+            Self::Submodule { id }
+        } else {
+            Self::Blob { mode, id }
+        }
+    }
+
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
+    pub fn is_submodule(&self) -> bool {
+        matches!(self, Self::Submodule { .. })
+    }
+
+    /// What the entry is, in a few words, from the index record alone.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Absent => "not on this side (deleted)".to_string(),
+            Self::Blob { mode, .. } if *mode == SYMLINK_MODE => "symbolic link".to_string(),
+            Self::Blob { mode, .. } if mode & 0o111 != 0 => "file (executable)".to_string(),
+            Self::Blob { .. } => "file".to_string(),
+            Self::Submodule { id } => format!("submodule commit {}", &id[..id.len().min(7)]),
+        }
+    }
+}
+
+/// One of the two sides a conflict is between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictSide {
+    Ours,
+    Theirs,
+}
+
+impl ConflictSide {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ours => "ours",
+            Self::Theirs => "theirs",
+        }
+    }
+}
+
+/// The index records of one conflicted path: the common ancestor and the
+/// two sides.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConflictStages {
+    pub base: ConflictEntry,
+    pub ours: ConflictEntry,
+    pub theirs: ConflictEntry,
+}
+
+impl ConflictStages {
+    pub fn side(&self, side: ConflictSide) -> &ConflictEntry {
+        match side {
+            ConflictSide::Ours => &self.ours,
+            ConflictSide::Theirs => &self.theirs,
+        }
+    }
+
+    /// Record the entry of index stage 1 (base), 2 (ours) or 3 (theirs).
+    pub fn set_stage(&mut self, stage: u32, entry: ConflictEntry) {
+        match stage {
+            1 => self.base = entry,
+            2 => self.ours = entry,
+            3 => self.theirs = entry,
+            _ => {}
+        }
+    }
+
+    /// False when the backend reported nothing for the path.
+    pub fn is_known(&self) -> bool {
+        !(self.ours.is_absent() && self.theirs.is_absent())
+    }
+
+    /// True when no text between markers can settle the path: a submodule
+    /// pointer, or a path one of the sides does not have. Such a conflict
+    /// is settled by taking one side whole.
+    pub fn needs_whole_side(&self) -> bool {
+        self.is_known()
+            && (self.ours.is_absent()
+                || self.theirs.is_absent()
+                || self.ours.is_submodule()
+                || self.theirs.is_submodule())
+    }
+
+    /// One line naming what kind of conflict this is.
+    pub fn headline(&self) -> &'static str {
+        if self.ours.is_submodule() && self.theirs.is_submodule() {
+            "Submodule: each side records a different commit. Take one side whole."
+        } else if self.ours.is_submodule() || self.theirs.is_submodule() {
+            "A submodule on one side, something else on the other. Take one side whole."
+        } else if self.ours.is_absent() || self.theirs.is_absent() {
+            "One side changed this path, the other does not have it. Take one side whole."
+        } else {
+            "Git could not merge this file's content, so it holds no markers. Take one side whole."
+        }
+    }
+}
+
+/// What the merge view shows about a conflict that is settled by taking
+/// one side whole, so the side can be chosen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConflictDetails {
+    /// Lines describing our side.
+    pub ours: Vec<String>,
+    /// Lines describing their side.
+    pub theirs: Vec<String>,
+    /// Lines about both: how two submodule commits relate, and where the
+    /// submodule's checkout stands.
+    pub notes: Vec<String>,
+}
+
+impl ConflictDetails {
+    /// What the index records alone say. Backends that can look further
+    /// (sizes, a submodule's commits) add to it.
+    pub fn from_stages(stages: &ConflictStages) -> Self {
+        Self {
+            ours: vec![stages.ours.describe()],
+            theirs: vec![stages.theirs.describe()],
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn side(&self, side: ConflictSide) -> &[String] {
+        match side {
+            ConflictSide::Ours => &self.ours,
+            ConflictSide::Theirs => &self.theirs,
+        }
+    }
+}
 
 const OURS_MARKER: &str = "<<<<<<<";
 const BASE_MARKER: &str = "|||||||";

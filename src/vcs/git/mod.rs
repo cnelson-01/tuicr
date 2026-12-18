@@ -1,4 +1,5 @@
 mod cli;
+mod conflict_paths;
 pub mod context;
 pub mod diff;
 pub(crate) mod fetch;
@@ -436,6 +437,23 @@ impl VcsBackend for GitBackend {
             Self::Libgit2(backend) => backend.get_merge_conflicts(),
             Self::Cli(backend) => backend.get_merge_conflicts(),
         }
+    }
+
+    fn conflict_left_as_ours(&self, path: &Path, stages: &crate::vcs::ConflictStages) -> bool {
+        conflict_paths::left_as_ours(&self.info().root_path, path, stages)
+    }
+
+    fn describe_conflict(
+        &self,
+        path: &Path,
+        stages: &crate::vcs::ConflictStages,
+    ) -> crate::vcs::ConflictDetails {
+        conflict_paths::describe(&self.info().root_path, path, stages)
+    }
+
+    fn resolve_conflict_as(&self, path: &Path, entry: &crate::vcs::ConflictEntry) -> Result<()> {
+        let result = conflict_paths::resolve_as(&self.info().root_path, path, entry);
+        self.refresh_after_cli_op(result)
     }
 
     // History-rewrite operations shell out to the git CLI regardless of the

@@ -288,6 +288,7 @@ fn the_merge_panes_pan_together_to_the_end_of_the_longest_line() {
             dirty: false,
             staged: false,
             load_error: None,
+            whole: None,
         }],
         current_file: 0,
         current_conflict: 0,

@@ -23,7 +23,8 @@
   leftmost track.
 - Three-pane merge conflict resolution (ours | result | theirs), with each pane attributed
   to its branch and commit: pick ours/theirs/both per conflict, preview the result live,
-  write, and stage — straight from the commit selector or `:merge`.
+  write, and stage — straight from the commit selector or `:merge`. A conflicted submodule,
+  a path one side deleted and a binary file take one side whole.
 - Cherry-pick or rebase from the commit selector (`p` / `b`); conflicts drop you straight
   into the resolution view.
 - Repo switcher (`;r`): fuzzy-jump to any repository you opened before without leaving

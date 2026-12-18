@@ -1658,6 +1658,7 @@ impl Review {
                 dirty: false,
                 staged: false,
                 load_error: None,
+                whole: None,
             }],
             current_file: 0,
             current_conflict: 0,

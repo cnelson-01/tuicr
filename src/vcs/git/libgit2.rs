@@ -7,6 +7,7 @@ use crate::model::{DiffFile, DiffLine, FileStatus};
 use crate::syntax::SyntaxHighlighter;
 
 use super::{context, diff, repository, staging};
+use crate::vcs::conflict::{ConflictEntry, ConflictStages};
 use crate::vcs::traits::{
     ChangeKind, CommitInfo, ConflictCommit, DiffWhitespaceMode, MainTrack, MergeConflictInfo,
     ResolvedRevisionRange, VcsBackend, VcsChangeStatus, VcsInfo, VcsType,
@@ -296,7 +297,12 @@ impl VcsBackend for Libgit2Backend {
         }
 
         let mut paths: Vec<PathBuf> = Vec::new();
+        let mut stages: Vec<ConflictStages> = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let side = |entry: &Option<git2::IndexEntry>| match entry {
+            Some(entry) => ConflictEntry::from_index(entry.mode, entry.id.to_string()),
+            None => ConflictEntry::Absent,
+        };
         for conflict in index.conflicts()? {
             let conflict = conflict?;
             let entry = conflict
@@ -308,6 +314,11 @@ impl VcsBackend for Libgit2Backend {
             let path = String::from_utf8_lossy(&entry.path).to_string();
             if seen.insert(path.clone()) {
                 paths.push(PathBuf::from(path));
+                stages.push(ConflictStages {
+                    base: side(&conflict.ancestor),
+                    ours: side(&conflict.our),
+                    theirs: side(&conflict.their),
+                });
             }
         }
         if paths.is_empty() {
@@ -332,6 +343,7 @@ impl VcsBackend for Libgit2Backend {
             ours_commit,
             theirs_commit,
             paths,
+            stages,
         }))
     }
 }

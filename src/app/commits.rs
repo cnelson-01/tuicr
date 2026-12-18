@@ -852,27 +852,58 @@ impl App {
         let files: Vec<MergeFileState> = info
             .paths
             .iter()
-            .map(|path| match std::fs::read_to_string(root.join(path)) {
-                Ok(content) => {
-                    let file = crate::vcs::parse_conflict_file(&content);
-                    let resolutions = vec![ConflictResolution::Unresolved; file.conflict_count()];
-                    MergeFileState {
-                        path: path.clone(),
-                        file,
-                        resolutions,
-                        dirty: false,
-                        staged: false,
-                        load_error: None,
-                    }
-                }
-                Err(err) => MergeFileState {
+            .enumerate()
+            .map(|(idx, path)| {
+                let stages = info.stages.get(idx).cloned().unwrap_or_default();
+                // A submodule, or a path one side does not have, has no
+                // markers to read; so has a file that is not text.
+                let text = if stages.needs_whole_side() {
+                    None
+                } else {
+                    Some(std::fs::read_to_string(root.join(path)))
+                };
+                let mut state = MergeFileState {
                     path: path.clone(),
                     file: ConflictFile::default(),
                     resolutions: Vec::new(),
                     dirty: false,
                     staged: false,
-                    load_error: Some(err.to_string()),
-                },
+                    load_error: None,
+                    whole: None,
+                };
+                let text = match text {
+                    Some(Ok(content)) => {
+                        let file = crate::vcs::parse_conflict_file(&content);
+                        // No markers and still exactly our side: git
+                        // merged nothing (a binary file, say). A file
+                        // without markers that differs was edited by
+                        // hand and only waits to be marked resolved.
+                        let unmerged = file.conflict_count() == 0
+                            && self.vcs.conflict_left_as_ours(path, &stages);
+                        (!unmerged).then_some(Ok(file))
+                    }
+                    Some(Err(err)) => Some(Err(err)),
+                    None => None,
+                };
+                match text {
+                    Some(Ok(file)) => {
+                        state.resolutions =
+                            vec![ConflictResolution::Unresolved; file.conflict_count()];
+                        state.file = file;
+                    }
+                    Some(Err(err)) if !stages.is_known() => {
+                        state.load_error = Some(err.to_string());
+                    }
+                    _ => {
+                        let details = self.vcs.describe_conflict(path, &stages);
+                        state.whole = Some(WholeConflict {
+                            stages,
+                            details,
+                            pick: None,
+                        });
+                    }
+                }
+                state
             })
             .collect();
 
@@ -980,7 +1011,7 @@ impl App {
             };
             let count = view
                 .current_file_state()
-                .map(|f| f.file.conflict_count())
+                .map(MergeFileState::conflict_count)
                 .unwrap_or(0);
             if count == 0 {
                 Some("No conflicts in this file".to_string())
@@ -1004,7 +1035,7 @@ impl App {
             };
             let count = view
                 .current_file_state()
-                .map(|f| f.file.conflict_count())
+                .map(MergeFileState::conflict_count)
                 .unwrap_or(0);
             if count == 0 {
                 Some("No conflicts in this file".to_string())
@@ -1056,7 +1087,14 @@ impl App {
             let Some(file) = view.files.get_mut(view.current_file) else {
                 return;
             };
-            if file.resolutions.is_empty() {
+            if let Some(whole) = file.whole.as_mut() {
+                Some(Self::pick_whole_side(
+                    whole,
+                    resolution,
+                    &mut file.dirty,
+                    &mut file.staged,
+                ))
+            } else if file.resolutions.is_empty() {
                 Some("No conflicts to resolve in this file".to_string())
             } else {
                 let idx = current_conflict.min(file.resolutions.len() - 1);
@@ -1090,15 +1128,119 @@ impl App {
         }
     }
 
+    /// `o` / `t` / `u` on a conflict that is settled by taking one side
+    /// whole: remember the pick for `w`. Returns the status line.
+    fn pick_whole_side(
+        whole: &mut WholeConflict,
+        resolution: ConflictResolution,
+        dirty: &mut bool,
+        staged: &mut bool,
+    ) -> String {
+        let side = match resolution {
+            ConflictResolution::Ours => ConflictSide::Ours,
+            ConflictResolution::Theirs => ConflictSide::Theirs,
+            ConflictResolution::Both => {
+                return "Nothing to combine here \u{00b7} o takes ours, t takes theirs".to_string();
+            }
+            ConflictResolution::Unresolved => {
+                whole.pick = None;
+                *dirty = false;
+                *staged = false;
+                return "Pick cleared \u{00b7} o takes ours, t takes theirs".to_string();
+            }
+        };
+        if whole.pick != Some(side) {
+            whole.pick = Some(side);
+            *dirty = true;
+            *staged = false;
+        }
+        format!("Picked {} \u{00b7} press w to apply", side.name())
+    }
+
+    /// `w` on a conflict that is settled by taking one side whole: the
+    /// backend records the picked side and marks the path resolved.
+    fn merge_apply_whole_side(&mut self) {
+        let Some((path, pick, entry)) = self
+            .merge_view
+            .as_ref()
+            .and_then(MergeView::current_file_state)
+            .and_then(|file| {
+                let whole = file.whole.as_ref()?;
+                let entry = whole.pick.map(|side| whole.stages.side(side).clone());
+                Some((file.path.clone(), whole.pick, entry))
+            })
+        else {
+            return;
+        };
+        let (Some(side), Some(entry)) = (pick, entry) else {
+            self.set_warning("Pick a side first \u{00b7} o takes ours, t takes theirs");
+            return;
+        };
+        if let Err(err) = self.vcs.resolve_conflict_as(&path, &entry) {
+            let err = err.to_string();
+            self.set_error(format!(
+                "Cannot take {} for {}: {}",
+                side.name(),
+                path.display(),
+                err.trim()
+            ));
+            return;
+        }
+        if let Some(view) = self.merge_view.as_mut()
+            && let Some(file) = view.files.get_mut(view.current_file)
+        {
+            file.dirty = false;
+            file.staged = true;
+        }
+        self.merge_after_file_staged(format!(
+            "{}: took {} \u{00b7} resolved and staged",
+            path.display(),
+            side.name()
+        ));
+    }
+
+    /// A file of the merge view was just staged: with every file settled,
+    /// offer to continue the operation (or close, when none is running);
+    /// otherwise say `staged_message`.
+    fn merge_after_file_staged(&mut self, staged_message: String) {
+        if !self.merge_all_resolved_and_staged() {
+            self.set_message(staged_message);
+            return;
+        }
+        // Conflicts left by putting stashed changes back (a switch, a
+        // reset, a rebase autostash) belong to no operation: there is
+        // nothing to commit or continue, the resolved files are simply
+        // staged.
+        self.refresh_repo_status();
+        if self
+            .repo_status
+            .as_ref()
+            .is_some_and(|status| status.operation.is_none())
+        {
+            self.close_merge_view();
+            self.set_message(
+                "Conflicts resolved and staged \u{00b7} the copy in the stash list can go (:stashes)",
+            );
+        } else {
+            // Hand off to the Y/N prompt; the dialog renders on top of
+            // the merge view.
+            self.enter_confirm_mode(ConfirmAction::ContinueMergeOperation);
+        }
+    }
+
     /// Write the current file's resolutions to the working tree; stage it
     /// when every conflict is resolved (the VCS "mark resolved" gesture).
     pub fn merge_save_current_file(&mut self) -> Result<()> {
         let root = self.vcs_info.root_path.clone();
-        let load_error = self
+        let current = self
             .merge_view
             .as_ref()
-            .and_then(MergeView::current_file_state)
-            .and_then(|f| f.load_error.clone());
+            .and_then(MergeView::current_file_state);
+        if current.is_some_and(|f| f.whole.is_some()) {
+            self.merge_apply_whole_side();
+            return Ok(());
+        }
+        let load_error = current.and_then(|f| f.load_error.clone());
         if let Some(err) = load_error {
             self.set_error(format!("Cannot write this file: {err}"));
             return Ok(());
@@ -1133,32 +1275,10 @@ impl App {
                 {
                     file.staged = true;
                 }
-                if self.merge_all_resolved_and_staged() {
-                    // Conflicts left by putting stashed changes back
-                    // (a switch, a reset, a rebase autostash) belong to
-                    // no operation: there is nothing to commit or
-                    // continue, the resolved files are simply staged.
-                    self.refresh_repo_status();
-                    if self
-                        .repo_status
-                        .as_ref()
-                        .is_some_and(|status| status.operation.is_none())
-                    {
-                        self.close_merge_view();
-                        self.set_message(
-                            "Conflicts resolved and staged \u{00b7} the copy in the stash list can go (:stashes)",
-                        );
-                    } else {
-                        // Hand off to the Y/N prompt; the dialog renders
-                        // on top of the merge view.
-                        self.enter_confirm_mode(ConfirmAction::ContinueMergeOperation);
-                    }
-                } else {
-                    self.set_message(format!(
-                        "Wrote {} \u{00b7} resolved and staged",
-                        path.display()
-                    ));
-                }
+                self.merge_after_file_staged(format!(
+                    "Wrote {} \u{00b7} resolved and staged",
+                    path.display()
+                ));
             }
             Err(err) => {
                 self.set_error(format!(
@@ -1180,6 +1300,7 @@ impl App {
             Queue(EditorTarget),
             WriteFailed(String),
             NotEditable,
+            WholeSide,
         }
 
         let root = self.vcs_info.root_path.clone();
@@ -1191,7 +1312,9 @@ impl App {
             let Some(file) = view.files.get_mut(view.current_file) else {
                 return;
             };
-            if file.load_error.is_some() {
+            if file.whole.is_some() {
+                Outcome::WholeSide
+            } else if file.load_error.is_some() {
                 Outcome::NotEditable
             } else {
                 let content = crate::vcs::apply_resolutions(&file.file, &file.resolutions);
@@ -1219,6 +1342,9 @@ impl App {
             Outcome::Queue(target) => self.pending_editor_target = Some(target),
             Outcome::WriteFailed(err) => self.set_error(format!("Cannot write {err}")),
             Outcome::NotEditable => self.set_error("Cannot edit this file"),
+            Outcome::WholeSide => self.set_warning(
+                "No text to edit here \u{00b7} o takes ours, t takes theirs, w applies",
+            ),
         }
     }
 
@@ -1235,6 +1361,15 @@ impl App {
         let Some(path) = path else {
             return;
         };
+        // A conflict settled by taking a side whole has no text to re-read.
+        if self
+            .merge_view
+            .as_ref()
+            .and_then(MergeView::current_file_state)
+            .is_some_and(|f| f.whole.is_some())
+        {
+            return;
+        }
         match std::fs::read_to_string(root.join(&path)) {
             Ok(content) => {
                 self.merge_apply_reloaded_content(&content);
@@ -1269,6 +1404,9 @@ impl App {
         let Some(file) = view.files.get_mut(view.current_file) else {
             return;
         };
+        if file.whole.is_some() {
+            return;
+        }
         file.file = crate::vcs::parse_conflict_file(content);
         file.resolutions = vec![ConflictResolution::Unresolved; file.file.conflict_count()];
         file.dirty = false;

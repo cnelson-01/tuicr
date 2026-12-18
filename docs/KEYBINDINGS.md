@@ -1199,6 +1199,16 @@ Open it from the conflicts row in the selector or with `:merge`. Writing a
 fully resolved file also stages it (the VCS “mark resolved” gesture);
 unresolved conflicts are written back with their original markers.
 
+Some conflicts have no text to merge: a submodule that each side moved to a
+different commit, a path one side deleted and the other changed, a binary
+file. For those the panes show what each side holds (for a submodule: each
+side's commit, whether one contains the other, and where the submodule is
+checked out now), and one side is taken whole: `o` or `t` picks it, `w`
+applies the pick and marks the path resolved. A file follows the pick on
+disk (taking the side that deleted it removes it). A submodule only gets the
+picked commit recorded; its checkout stays where it is, as after any change
+of a recorded commit (`git submodule update` moves it).
+
 | Key | Action |
 |-----|--------|
 | `j` / `k` | Scroll |
@@ -1207,12 +1217,12 @@ unresolved conflicts are written back with their original markers.
 | `g` / `G` | Top / bottom |
 | `n` / `N` (or `]` / `[`) | Next / previous conflict |
 | `}` / `{` (or `Tab` / `Shift-Tab`) | Next / previous conflicted file |
-| `o` | Take ours for the focused conflict |
+| `o` | Take ours for the focused conflict (the whole path, when there is no text to merge) |
 | `t` | Take theirs |
-| `b` | Take both (ours first) |
+| `b` | Take both (ours first); text conflicts only |
 | `u` | Reset the focused conflict to unresolved |
 | `e` | Write current picks, then open the file in the editor (embedded, or `$EDITOR`) at the focused conflict; on return the view re-parses the file. The embedded editor shows the file as just written, also when it had it open before |
-| `w` | Write the file; stages it once fully resolved |
+| `w` | Write the file; stages it once fully resolved. For a submodule, a deleted path or a binary file: apply the picked side and mark the path resolved |
 | `a` | Abort the operation and restore the pre-merge state |
 | `Esc` | Back (press twice to discard unsaved picks) |
 | `q` | Quit |

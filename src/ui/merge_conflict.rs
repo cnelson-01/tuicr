@@ -18,14 +18,14 @@ use ratatui::{
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, MergeFileState, MergeView};
+use crate::app::{App, MergeFileState, MergeView, WholeConflict};
 use crate::theme::Theme;
 use crate::ui::code_view::clip;
 use crate::ui::status_bar;
 use crate::ui::styles;
 use crate::ui::text_utils::truncate_or_pad;
 use crate::vcs::traits::ConflictCommit;
-use crate::vcs::{ConflictResolution, ConflictSegment};
+use crate::vcs::{ConflictResolution, ConflictSegment, ConflictSide};
 
 const LINENO_WIDTH: usize = 4;
 const DIVIDER: &str = " \u{2502} ";
@@ -121,7 +121,7 @@ fn render_top_bar(frame: &mut Frame, view: &MergeView, theme: &Theme, area: Rect
         .fg(theme.fg_primary)
         .add_modifier(Modifier::BOLD);
 
-    let total_conflicts: usize = view.files.iter().map(|f| f.file.conflict_count()).sum();
+    let total_conflicts: usize = view.files.iter().map(MergeFileState::conflict_count).sum();
     let unresolved: usize = view
         .files
         .iter()
@@ -194,6 +194,9 @@ fn build_rows<'a>(
     (scroll_offset, scroll_x): (usize, usize),
     height: usize,
 ) -> Vec<Line<'a>> {
+    if let Some(whole) = &file.whole {
+        return whole_side_rows(whole, theme, pane_width);
+    }
     if let Some(err) = &file.load_error {
         return vec![Line::from(Span::styled(
             format!("  Cannot display this file: {err}"),
@@ -340,6 +343,86 @@ fn build_rows<'a>(
         }
     }
 
+    rows
+}
+
+/// The body for a conflict that has no text to merge (a submodule, a path
+/// one side deleted, a file that is not text): what each side holds in its
+/// own pane, the side picked in the middle, and what `o` / `t` / `w` do.
+fn whole_side_rows<'a>(whole: &WholeConflict, theme: &Theme, pane_width: usize) -> Vec<Line<'a>> {
+    let full_width = pane_width * 3 + 2 * DIVIDER.chars().count();
+    let divider_style = Style::default().fg(theme.fg_dim);
+    let dim = Style::default().fg(theme.fg_dim);
+    let resolution = match whole.pick {
+        None => ConflictResolution::Unresolved,
+        Some(ConflictSide::Ours) => ConflictResolution::Ours,
+        Some(ConflictSide::Theirs) => ConflictResolution::Theirs,
+    };
+    let ours_style = conflict_side_style(
+        theme,
+        theme.diff_del_bg,
+        whole.pick != Some(ConflictSide::Theirs),
+    );
+    let theirs_style = conflict_side_style(
+        theme,
+        theme.diff_add_bg,
+        whole.pick != Some(ConflictSide::Ours),
+    );
+    let result_style = Style::default()
+        .fg(theme.fg_primary)
+        .bg(theme.section_highlight_bg());
+
+    let full_row = |text: &str, style: Style| {
+        Line::from(Span::styled(
+            truncate_or_pad(&format!("  {text}"), full_width),
+            style,
+        ))
+    };
+    let blank = || Span::raw(" ".repeat(pane_width));
+
+    let mut rows = vec![
+        conflict_header_row(0, 1, resolution, true, theme, full_width),
+        full_row(
+            whole.stages.headline(),
+            Style::default().fg(theme.fg_primary),
+        ),
+    ];
+    let unresolved = ["\u{2039}unresolved \u{2014} o or t to pick\u{203a}".to_string()];
+    let result: &[String] = match whole.pick {
+        Some(side) => whole.details.side(side),
+        None => &unresolved,
+    };
+    let height = whole
+        .details
+        .ours
+        .len()
+        .max(whole.details.theirs.len())
+        .max(result.len());
+    for i in 0..height {
+        let cell = |lines: &[String], style: Style| match lines.get(i) {
+            Some(line) => side_span(line, None, pane_width, 0, style),
+            None => blank(),
+        };
+        let middle_style = match whole.pick {
+            Some(_) => result_style,
+            None => dim.add_modifier(Modifier::ITALIC),
+        };
+        rows.push(Line::from(vec![
+            cell(&whole.details.ours, ours_style),
+            Span::styled(DIVIDER, divider_style),
+            cell(result, middle_style),
+            Span::styled(DIVIDER, divider_style),
+            cell(&whole.details.theirs, theirs_style),
+        ]));
+    }
+    rows.push(Line::default());
+    for note in &whole.details.notes {
+        rows.push(full_row(note, dim));
+    }
+    rows.push(full_row(
+        "o takes ours \u{00b7} t takes theirs \u{00b7} u clears the pick \u{00b7} w applies it and marks the path resolved",
+        dim,
+    ));
     rows
 }
 

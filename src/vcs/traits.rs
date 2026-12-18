@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::error::Result;
 use crate::model::{DiffFile, DiffLine, FileStatus};
 use crate::syntax::SyntaxHighlighter;
+use crate::vcs::conflict::{ConflictDetails, ConflictEntry, ConflictStages};
 
 /// Extensions whose whitespace is ignored by the built-in auto table.
 pub(crate) const AUTO_IGNORE_WHITESPACE_EXTENSIONS: &[&str] =
@@ -614,6 +615,9 @@ pub struct MergeConflictInfo {
     pub theirs_commit: Option<ConflictCommit>,
     /// Repo-relative paths with unresolved conflict entries, index order.
     pub paths: Vec<PathBuf>,
+    /// What the index records for each of `paths`, in the same order.
+    /// Empty for a backend that cannot tell.
+    pub stages: Vec<ConflictStages>,
 }
 
 /// Which side of the working tree to enumerate for the cheap path probes.
@@ -763,6 +767,28 @@ pub trait VcsBackend: Send {
     /// no conflicted paths. Backends without conflict support return `None`.
     fn get_merge_conflicts(&self) -> Result<Option<MergeConflictInfo>> {
         Ok(None)
+    }
+
+    /// True when nothing was merged into the working copy of a conflicted
+    /// path: it is still exactly our side and holds no markers (a binary
+    /// file, a path whose merge driver gives up).
+    fn conflict_left_as_ours(&self, _path: &Path, _stages: &ConflictStages) -> bool {
+        false
+    }
+
+    /// What to show about a conflict that is settled by taking one side
+    /// whole. The default says what the index records alone tell.
+    fn describe_conflict(&self, _path: &Path, stages: &ConflictStages) -> ConflictDetails {
+        ConflictDetails::from_stages(stages)
+    }
+
+    /// Settle a conflicted path as `entry`, one side taken whole, and mark
+    /// it resolved. A file's working copy follows; a submodule's checkout
+    /// is left where it stands.
+    fn resolve_conflict_as(&self, _path: &Path, _entry: &ConflictEntry) -> Result<()> {
+        Err(crate::error::TuicrError::UnsupportedOperation(
+            "Taking a whole side is not supported for this VCS".into(),
+        ))
     }
 
     /// Cherry-pick the given commits (oldest first) onto the current

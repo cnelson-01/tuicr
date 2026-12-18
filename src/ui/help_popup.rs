@@ -1190,6 +1190,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                "            ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("A submodule, a deleted path or a binary file takes o / t whole"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  h / l     ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),

@@ -25,9 +25,10 @@ use crate::update::UpdateInfo;
 use crate::vcs::git::calculate_gap;
 use crate::vcs::traits::{ConflictCommit, VcsType};
 use crate::vcs::{
-    ChangeKind, CommitInfo, ConflictFile, ConflictResolution, DiffWhitespaceMode, FileBackend,
-    GitBackendPreference, MergeConflictInfo, PrNoopVcs, ResolvedRevisionRange, RevisionDiffTarget,
-    VcsBackend, VcsChangeStatus, VcsInfo, apply_resolutions, detect_vcs, detect_vcs_at,
+    ChangeKind, CommitInfo, ConflictFile, ConflictResolution, ConflictSide, DiffWhitespaceMode,
+    FileBackend, GitBackendPreference, MergeConflictInfo, PrNoopVcs, ResolvedRevisionRange,
+    RevisionDiffTarget, VcsBackend, VcsChangeStatus, VcsInfo, apply_resolutions, detect_vcs,
+    detect_vcs_at,
 };
 
 const VISIBLE_COMMIT_COUNT: usize = 10;
@@ -844,10 +845,37 @@ pub struct MergeFileState {
     /// Written to disk and staged with every conflict resolved.
     pub staged: bool,
     pub load_error: Option<String>,
+    /// Set when the path has no text to merge (a submodule, a path one
+    /// side deleted, a file that is not text): one side is taken whole,
+    /// and `file` / `resolutions` stay empty.
+    pub whole: Option<WholeConflict>,
+}
+
+/// A conflict that is settled by taking one side whole.
+#[derive(Debug, Clone)]
+pub struct WholeConflict {
+    /// What the index records for the base and the two sides.
+    pub stages: crate::vcs::ConflictStages,
+    /// What the view shows about the sides.
+    pub details: crate::vcs::ConflictDetails,
+    /// The side picked, applied by `w`.
+    pub pick: Option<crate::vcs::ConflictSide>,
 }
 
 impl MergeFileState {
+    /// Conflicts in the file: its marker blocks, or one for a conflict
+    /// that is settled by taking a side whole.
+    pub fn conflict_count(&self) -> usize {
+        match &self.whole {
+            Some(_) => 1,
+            None => self.file.conflict_count(),
+        }
+    }
+
     pub fn unresolved_count(&self) -> usize {
+        if let Some(whole) = &self.whole {
+            return usize::from(whole.pick.is_none());
+        }
         self.resolutions
             .iter()
             .filter(|r| matches!(r, ConflictResolution::Unresolved))
