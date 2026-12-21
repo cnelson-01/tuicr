@@ -176,6 +176,49 @@ pub fn remote_branch_style(theme: &Theme) -> Style {
     Style::default().fg(color)
 }
 
+/// The main line's colour (`main` / `master` and their remote-tracking
+/// branches): orange, which no bundled theme spends on branch labels, tags
+/// or graph tracks, so the main line stands out wherever it is drawn. As
+/// text it is darker on a light theme to stay readable; a theme that paints
+/// in the terminal's palette gets the 256-colour orange.
+///
+/// Light or dark is read from `fg_primary`, not `panel_bg`: `main.rs`
+/// resets `panel_bg` for a transparent background (the default).
+pub fn main_branch_color(theme: &Theme) -> Color {
+    if !theme.paints_true_color() {
+        return Color::Indexed(208);
+    }
+    match theme.fg_primary {
+        // dark text: a light background
+        Color::Rgb(r, g, b) if (u16::from(r) + u16::from(g) + u16::from(b)) / 3 < 128 => {
+            Color::Rgb(200, 80, 0)
+        }
+        _ => MAIN_BRANCH_BADGE_BG,
+    }
+}
+
+/// The badge's fill: bright orange, under black text, which reads on any
+/// background.
+const MAIN_BRANCH_BADGE_BG: Color = Color::Rgb(255, 140, 0);
+
+/// A local `main` / `master` label (or the head on it): a badge, black on
+/// orange and bold, so it stands out even in a theme whose hashes are
+/// orange text. See [`main_branch_color`].
+pub fn main_branch_style(theme: &Theme) -> Style {
+    let (bg, fg) = if theme.paints_true_color() {
+        (MAIN_BRANCH_BADGE_BG, Color::Rgb(0, 0, 0))
+    } else {
+        (Color::Indexed(208), Color::Black)
+    };
+    Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD)
+}
+
+/// A remote-tracking `origin/main` label: the main line's colour as text,
+/// so it reads as the main line and still apart from the local badge.
+pub fn remote_main_branch_style(theme: &Theme) -> Style {
+    Style::default().fg(main_branch_color(theme))
+}
+
 pub fn dir_icon_style(theme: &Theme) -> Style {
     Style::default().fg(theme.diff_hunk_header)
 }
@@ -277,14 +320,54 @@ const GRAPH_TRACK_PALETTE: &[Color] = &[
     Color::LightBlue,
 ];
 
-/// Style for a commit-graph track by palette slot (wraps around).
-pub fn graph_track_style(_theme: &Theme, color_index: usize) -> Style {
+/// Graph colour slot of the main track: drawn in the main line's colour
+/// ([`main_branch_color`]), never handed to another track.
+pub const MAIN_TRACK_SLOT: usize = usize::MAX;
+
+/// Style for a commit-graph track by palette slot (wraps around), or the
+/// main line's colour for [`MAIN_TRACK_SLOT`].
+pub fn graph_track_style(theme: &Theme, color_index: usize) -> Style {
+    if color_index == MAIN_TRACK_SLOT {
+        return Style::default().fg(main_branch_color(theme));
+    }
     Style::default().fg(GRAPH_TRACK_PALETTE[color_index % GRAPH_TRACK_PALETTE.len()])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_line_colour_is_no_other_tracks_or_labels() {
+        let themes: Vec<Theme> = crate::theme::ThemeArg::valid_values_display()
+            .split(", ")
+            .map(|name| {
+                crate::theme::resolve_theme(
+                    crate::theme::ThemeArg::parse_name(name).expect("bundled theme"),
+                )
+            })
+            .collect();
+        assert!(themes.len() > 20);
+        for theme in &themes {
+            let main = main_branch_color(theme);
+            // the graph's main lane is drawn in it, no other track is
+            assert_eq!(graph_track_style(theme, MAIN_TRACK_SLOT).fg, Some(main));
+            for slot in 0..GRAPH_TRACK_PALETTE.len() * 2 {
+                assert_ne!(graph_track_style(theme, slot).fg, Some(main), "slot {slot}");
+            }
+            // and branch, remote and tag labels keep colours of their own
+            for other in [
+                branch_style(theme).fg,
+                remote_branch_style(theme).fg,
+                pseudo_commit_tag_style(theme).fg,
+            ] {
+                assert_ne!(other, Some(main));
+            }
+            // the local badge is filled, so it reads on any background
+            let badge = main_branch_style(theme);
+            assert!(badge.bg.is_some() && badge.fg != badge.bg);
+        }
+    }
 
     #[test]
     fn edited_spans_trade_add_colours_for_edit_ones() {

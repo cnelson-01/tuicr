@@ -116,9 +116,9 @@ struct Lane {
     color: usize,
 }
 
-/// Palette slot of the main track, the same wherever its tip sits in the
-/// list.
-const MAIN_TRACK_COLOR: usize = 0;
+/// Colour slot of the main track, the same wherever its tip sits in the
+/// list: the main line's own colour, which no other track is given.
+const MAIN_TRACK_COLOR: usize = styles::MAIN_TRACK_SLOT;
 
 /// Allocate the leftmost free lane at or right of `first` (or grow) for an
 /// edge awaiting `id`, in the next unused colour.
@@ -259,7 +259,9 @@ pub fn compute_commit_graph(commits: &[CommitInfo], main: Option<&MainTrack>) ->
     // Lanes left of this index are never handed out or trimmed.
     let reserved = usize::from(main_ids.is_some());
     let mut lanes: Vec<Option<Lane>> = vec![None; reserved];
-    let mut next_color = reserved;
+    // The main track has a colour of its own, so the palette is all the
+    // other tracks'.
+    let mut next_color = 0;
     let mut rows = Vec::with_capacity(commits.len());
     let mut lane_count = 0usize;
 

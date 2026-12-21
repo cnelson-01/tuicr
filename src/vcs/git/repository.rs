@@ -165,7 +165,7 @@ fn ref_kind_rank(kind: RefKind) -> u8 {
 
 /// Branch names the log treats as the repository's main line, in order of
 /// preference.
-pub(super) const MAIN_BRANCH_NAMES: [&str; 2] = ["main", "master"];
+pub(super) const MAIN_BRANCH_NAMES: [&str; 2] = MainTrack::BRANCH_NAMES;
 
 /// The log's leftmost track (`VcsBackend::main_track`), read in process.
 /// `cli::main_track` is the same rule through the CLI, and a test holds the

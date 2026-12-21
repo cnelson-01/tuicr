@@ -572,6 +572,26 @@ impl MainTrack {
     /// ahead than this keeps the rest on an ordinary track.
     pub const MAX_STACKED: usize = 256;
 
+    /// Branch names the log treats as the repository's main line, in order
+    /// of preference.
+    pub const BRANCH_NAMES: [&'static str; 2] = ["main", "master"];
+
+    /// Whether a branch label is the main line: `main` / `master`, or for a
+    /// remote-tracking branch (`remote = true`) the same name on any remote
+    /// (`origin/main`). Nothing else counts: `feat/main` is a feature
+    /// branch.
+    pub fn is_main_branch(label: &str, remote: bool) -> bool {
+        let name = if remote {
+            match label.split_once('/') {
+                Some((_, name)) => name,
+                None => return false,
+            }
+        } else {
+            label
+        };
+        Self::BRANCH_NAMES.contains(&name)
+    }
+
     /// A track that is one line from `tip`.
     pub fn line(tip: impl Into<String>) -> Self {
         Self {
@@ -1185,6 +1205,21 @@ pub trait VcsBackend: Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_branch_is_main_or_master_on_any_remote() {
+        assert!(MainTrack::is_main_branch("main", false));
+        assert!(MainTrack::is_main_branch("master", false));
+        assert!(MainTrack::is_main_branch("origin/main", true));
+        assert!(MainTrack::is_main_branch("upstream/master", true));
+        // names that only contain or resemble it are other branches
+        for local in ["feat/main", "mainline", "Main", "origin/main"] {
+            assert!(!MainTrack::is_main_branch(local, false), "{local}");
+        }
+        for remote in ["main", "origin/feat/main", "origin/mainline"] {
+            assert!(!MainTrack::is_main_branch(remote, true), "{remote}");
+        }
+    }
 
     #[test]
     fn commit_query_parses_words_author_and_path() {

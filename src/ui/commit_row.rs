@@ -12,7 +12,7 @@ use crate::theme::Theme;
 use crate::ui::styles;
 use crate::ui::text_utils::{text_cells, truncate_or_pad};
 use crate::vcs::CommitInfo;
-use crate::vcs::traits::RefKind;
+use crate::vcs::traits::{MainTrack, RefKind};
 
 pub const CURSOR_GLYPH: &str = "\u{25b8}"; // ▸
 pub const RANGE_BAR_GLYPH: &str = "\u{258c}"; // ▌
@@ -174,6 +174,20 @@ enum ChipKind {
     Local,
     Remote,
     Tag,
+    /// The main line's branch (`main` / `master`), local or the head on
+    /// it (`remote = false`, a badge) or remote-tracking (`origin/main`).
+    Main {
+        remote: bool,
+    },
+}
+
+/// [`ChipKind::Local`], or [`ChipKind::Main`] for `main` / `master`.
+fn local_chip(name: &str) -> ChipKind {
+    if MainTrack::is_main_branch(name, false) {
+        ChipKind::Main { remote: false }
+    } else {
+        ChipKind::Local
+    }
 }
 
 /// The chips a commit row shows in its branch column, in order: the
@@ -187,13 +201,22 @@ fn chip_labels(commit: &CommitInfo) -> Vec<(String, ChipKind)> {
     }
     if commit.refs.is_empty() {
         if let Some(name) = &commit.branch_name {
-            chips.push((format!("[{name}]"), ChipKind::Local));
+            chips.push((format!("[{name}]"), local_chip(name)));
         }
     } else {
         for label in &commit.refs {
             let (text, kind) = match label.kind {
-                RefKind::Head => (format!("[HEAD \u{2192} {}]", label.name), ChipKind::Head),
-                RefKind::Local => (format!("[{}]", label.name), ChipKind::Local),
+                RefKind::Head => {
+                    let kind = match local_chip(&label.name) {
+                        ChipKind::Local => ChipKind::Head,
+                        main => main,
+                    };
+                    (format!("[HEAD \u{2192} {}]", label.name), kind)
+                }
+                RefKind::Local => (format!("[{}]", label.name), local_chip(&label.name)),
+                RefKind::Remote if MainTrack::is_main_branch(&label.name, true) => {
+                    (format!("[{}]", label.name), ChipKind::Main { remote: true })
+                }
                 RefKind::Remote => (format!("[{}]", label.name), ChipKind::Remote),
                 RefKind::Tag => (format!("<{}>", label.name), ChipKind::Tag),
             };
@@ -224,6 +247,8 @@ fn ref_chip_spans<'a>(spec: &CommitRowSpec<'a>, width: usize) -> Vec<Span<'a>> {
                 ChipKind::Local => styles::branch_style(theme),
                 ChipKind::Remote => styles::remote_branch_style(theme),
                 ChipKind::Tag => styles::pseudo_commit_tag_style(theme),
+                ChipKind::Main { remote: false } => styles::main_branch_style(theme),
+                ChipKind::Main { remote: true } => styles::remote_main_branch_style(theme),
             };
             (text, style)
         })
@@ -571,14 +596,14 @@ mod tests {
     fn should_color_remote_branch_chips_apart_from_local_ones() {
         // given a commit that is the tip of a local and a remote branch
         let theme = Theme::dark();
-        let mut c = commit("abc1234", "Add feature", Some("main"));
+        let mut c = commit("abc1234", "Add feature", Some("feat"));
         c.refs = vec![
             crate::vcs::traits::RefLabel {
-                name: "main".to_string(),
+                name: "feat".to_string(),
                 kind: RefKind::Local,
             },
             crate::vcs::traits::RefLabel {
-                name: "origin/main".to_string(),
+                name: "origin/feat".to_string(),
                 kind: RefKind::Remote,
             },
         ];
@@ -602,12 +627,69 @@ mod tests {
                 .style
                 .fg
         };
-        assert_eq!(chip_fg("[main]"), styles::branch_style(&theme).fg);
+        assert_eq!(chip_fg("[feat]"), styles::branch_style(&theme).fg);
         assert_eq!(
-            chip_fg("[origin/main]"),
+            chip_fg("[origin/feat]"),
             styles::remote_branch_style(&theme).fg
         );
-        assert_ne!(chip_fg("[main]"), chip_fg("[origin/main]"));
+        assert_ne!(chip_fg("[feat]"), chip_fg("[origin/feat]"));
+    }
+
+    #[test]
+    fn should_draw_the_main_line_branches_in_their_own_colour() {
+        let label = |name: &str, kind: RefKind| crate::vcs::traits::RefLabel {
+            name: name.to_string(),
+            kind,
+        };
+        for theme in [Theme::dark(), Theme::light()] {
+            // given a commit on main, master, their remotes, and branches
+            // that only look like them
+            let mut c = commit("abc1234", "Release", None);
+            c.refs = vec![
+                label("main", RefKind::Head),
+                label("master", RefKind::Local),
+                label("feat/main", RefKind::Local),
+                label("origin/main", RefKind::Remote),
+                label("upstream/master", RefKind::Remote),
+                label("origin/feat/main", RefKind::Remote),
+                label("main", RefKind::Tag),
+            ];
+            // when
+            let line = render_commit_row(&CommitRowSpec {
+                commit: &c,
+                is_cursor: false,
+                is_selected: false,
+                is_loaded: false,
+                is_reviewed: false,
+                theme: &theme,
+                graph: None,
+                layout: CommitRowLayout::fit_rows(std::slice::from_ref(&c), 400, 0),
+            });
+            let chip = |text: &str| {
+                line.spans
+                    .iter()
+                    .find(|s| s.content == text)
+                    .unwrap_or_else(|| panic!("no {text} chip in {:?}", line_text(&line)))
+                    .style
+            };
+            // then local main and master, and the head on main, are badges
+            let badge = styles::main_branch_style(&theme);
+            assert_eq!(chip("[HEAD \u{2192} main]"), badge);
+            assert_eq!(chip("[master]"), badge);
+            assert!(badge.bg.is_some());
+            // their remote-tracking branches are the main line's colour
+            let remote = styles::remote_main_branch_style(&theme);
+            assert_eq!(chip("[origin/main]"), remote);
+            assert_eq!(chip("[upstream/master]"), remote);
+            assert_eq!(remote.fg, Some(styles::main_branch_color(&theme)));
+            // and nothing that only contains the name is
+            assert_eq!(chip("[feat/main]"), styles::branch_style(&theme));
+            assert_eq!(
+                chip("[origin/feat/main]"),
+                styles::remote_branch_style(&theme)
+            );
+            assert_eq!(chip("<main>"), styles::pseudo_commit_tag_style(&theme));
+        }
     }
 
     #[test]

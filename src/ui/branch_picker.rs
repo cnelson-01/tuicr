@@ -12,6 +12,7 @@ use ratatui::{
 use crate::app::{App, BranchPickerPurpose};
 use crate::ui::styles;
 use crate::ui::submit_modals::{centered_rect, modal_anchor};
+use crate::vcs::MainTrack;
 
 pub(super) fn render_branch_picker(frame: &mut Frame, app: &App) {
     let theme = &app.theme;
@@ -56,7 +57,7 @@ pub(super) fn render_branch_picker(frame: &mut Frame, app: &App) {
     for (row, &idx) in visible.iter().enumerate().skip(offset).take(rows) {
         let branch = &picker.branches[idx];
         let is_cursor = row == picker.cursor;
-        let name_style = if is_cursor {
+        let row_style = if is_cursor {
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
         } else if branch.is_remote {
             styles::remote_branch_style(theme)
@@ -64,6 +65,16 @@ pub(super) fn render_branch_picker(frame: &mut Frame, app: &App) {
             styles::branch_style(theme).add_modifier(Modifier::BOLD)
         } else {
             Style::default()
+        };
+        // `main` / `master` (and `origin/main`) in the main line's colour,
+        // on the name alone so the badge does not take the marker in.
+        let name_style = if is_cursor || !MainTrack::is_main_branch(&branch.name, branch.is_remote)
+        {
+            row_style
+        } else if branch.is_remote {
+            styles::remote_main_branch_style(theme)
+        } else {
+            styles::main_branch_style(theme)
         };
         let marker = if is_cursor {
             ">"
@@ -77,9 +88,10 @@ pub(super) fn render_branch_picker(frame: &mut Frame, app: &App) {
             None => "  ".to_string(),
         };
         let mut spans = vec![
-            Span::styled(format!("{marker} "), name_style),
+            Span::styled(format!("{marker} "), row_style),
             Span::styled(pick, styles::branch_style(theme)),
-            Span::styled(format!(" {}", branch.name), name_style),
+            Span::styled(" ", row_style),
+            Span::styled(branch.name.clone(), name_style),
         ];
         let mut tracking = String::new();
         if let Some(upstream) = &branch.upstream {
