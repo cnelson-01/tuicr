@@ -77,23 +77,18 @@ pub(super) fn render_file_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let scroll_x = app.file_list_state.scroll_x;
 
     // When diff panel is focused, sync file list selection to current view
-    // But preserve the current offset to not interfere with manual scrolling
-    if app.focused_panel == FocusedPanel::Diff {
-        let current_file_idx = app.diff_state.current_file_idx;
-        for (tree_idx, item) in visible_items.iter().enumerate() {
-            if let FileTreeItem::File { file_idx, .. } = item
-                && *file_idx == current_file_idx
-            {
-                if app.file_list_state.selected() != tree_idx {
-                    // Save current offset before changing selection
-                    let current_offset = app.file_list_state.list_state.offset();
-                    app.file_list_state.select(tree_idx);
-                    // Restore offset to prevent auto-scrolling
-                    *app.file_list_state.list_state.offset_mut() = current_offset;
-                }
-                break;
-            }
-        }
+    // (the file's row, or the collapsed folder hiding it). But preserve the
+    // current offset to not interfere with manual scrolling
+    if app.focused_panel == FocusedPanel::Diff
+        && let Some(tree_idx) =
+            app.tree_row_for_file_in(&visible_items, app.diff_state.current_file_idx)
+        && app.file_list_state.selected() != tree_idx
+    {
+        // Save current offset before changing selection
+        let current_offset = app.file_list_state.list_state.offset();
+        app.file_list_state.select(tree_idx);
+        // Restore offset to prevent auto-scrolling
+        *app.file_list_state.list_state.offset_mut() = current_offset;
     }
 
     let items: Vec<ListItem> = visible_items

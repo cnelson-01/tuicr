@@ -277,44 +277,55 @@ impl App {
     }
 
     fn ensure_valid_tree_selection(&mut self) {
-        use std::path::Path;
+        let row = self
+            .tree_row_for_file(self.diff_state.current_file_idx)
+            .unwrap_or(0);
+        self.file_list_state.select(row);
+    }
 
-        let visible_items = self.build_visible_items();
-        if visible_items.is_empty() {
-            self.file_list_state.select(0);
-            return;
+    /// Put the file-list highlight on diff file `file_idx`: its row, or the
+    /// row of the collapsed folder hiding it. Left where it is when the file
+    /// is not listed at all. Use this wherever the diff decides which file is
+    /// current, so the list never shows a different one.
+    pub(in crate::app) fn follow_file_in_tree(&mut self, file_idx: usize) {
+        if let Some(row) = self.tree_row_for_file(file_idx) {
+            self.file_list_state.select(row);
         }
+    }
 
-        let current_file_idx = self.diff_state.current_file_idx;
-        let file_visible = visible_items.iter().any(|item| {
-            matches!(item, FileTreeItem::File { file_idx, .. } if *file_idx == current_file_idx)
-        });
+    /// The file-list row that stands for diff file `file_idx`. See
+    /// [`App::tree_row_for_file_in`].
+    pub(in crate::app) fn tree_row_for_file(&self, file_idx: usize) -> Option<usize> {
+        self.tree_row_for_file_in(&self.build_visible_items(), file_idx)
+    }
 
-        if file_visible {
-            if let Some(tree_idx) = self.file_idx_to_tree_idx(current_file_idx) {
-                self.file_list_state.select(tree_idx);
-            }
-        } else {
-            if let Some(file) = self.diff_files.get(current_file_idx) {
-                let file_path = file.display_path();
-                let mut current = file_path.parent();
-                while let Some(parent) = current {
-                    if parent != Path::new("") {
-                        let parent_str = parent.to_string_lossy().to_string();
-                        for (tree_idx, item) in visible_items.iter().enumerate() {
-                            if let FileTreeItem::Directory { path, .. } = item
-                                && *path == parent_str
-                            {
-                                self.file_list_state.select(tree_idx);
-                                return;
-                            }
-                        }
-                    }
-                    current = parent.parent();
-                }
-            }
-            self.file_list_state.select(0);
+    /// The row of `items` (from `build_visible_items`) that stands for diff
+    /// file `file_idx`: the file's own row, or, while a collapsed folder
+    /// hides it, the nearest folder row above it. `None` when neither is
+    /// listed, as when a filter hides the file.
+    ///
+    /// A file's index in `diff_files` is not its row: the list has folder
+    /// rows, and it lists a folder's own files before its subfolders.
+    pub(crate) fn tree_row_for_file_in(
+        &self,
+        items: &[FileTreeItem],
+        file_idx: usize,
+    ) -> Option<usize> {
+        if let Some(row) = items.iter().position(
+            |item| matches!(item, FileTreeItem::File { file_idx: f, .. } if *f == file_idx),
+        ) {
+            return Some(row);
         }
+        let path = self.diff_files.get(file_idx)?.display_path();
+        path.ancestors()
+            .skip(1)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .find_map(|dir| {
+                let dir = dir.to_string_lossy();
+                items.iter().position(|item| {
+                    matches!(item, FileTreeItem::Directory { path, .. } if path.as_str() == dir.as_ref())
+                })
+            })
     }
 
     pub fn build_visible_items(&self) -> Vec<FileTreeItem> {

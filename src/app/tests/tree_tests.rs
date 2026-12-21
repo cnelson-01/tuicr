@@ -400,3 +400,163 @@ fn compact_folders_startup_keeps_selection_on_current_file() {
         matches!(app.get_selected_tree_item(), Some(FileTreeItem::File { file_idx, .. }) if file_idx == current_file_idx)
     );
 }
+
+// File list follows the diff -------------------------------------------------
+
+/// Diff order and list rows differ for these: the list shows root files
+/// before folders, and every folder takes a row of its own.
+const MIXED_TREE: &[&str] = &[
+    "README.md",
+    "app/ui/view.rs",
+    "app/ui/widgets/slider.rs",
+    "docs/guide.md",
+    "zeta.txt",
+];
+
+fn make_file_with_lines(path: &str, n: u32) -> DiffFile {
+    use crate::model::{DiffHunk, LineOrigin};
+    DiffFile {
+        hunks: vec![DiffHunk {
+            header: format!("@@ -0,0 +1,{n} @@"),
+            old_start: 0,
+            old_count: 0,
+            new_start: 1,
+            new_count: n,
+            lines: (1..=n)
+                .map(|i| DiffLine {
+                    origin: LineOrigin::Addition,
+                    content: format!("{path} line {i}"),
+                    raw_content: None,
+                    old_lineno: None,
+                    new_lineno: Some(i),
+                    highlighted_spans: None,
+                })
+                .collect(),
+        }],
+        ..make_file(path)
+    }
+}
+
+/// `app_with`, every file six lines long, laid out as a review loads it.
+fn review_of(paths: &[&str]) -> App {
+    let mut app = app_with(&[]);
+    app.diff_files = paths.iter().map(|p| make_file_with_lines(p, 6)).collect();
+    app.sort_files_by_directory(true);
+    app.expand_all_dirs();
+    app.rebuild_annotations();
+    app
+}
+
+fn file_index(app: &App, path: &str) -> usize {
+    app.diff_files
+        .iter()
+        .position(|f| f.display_path() == std::path::Path::new(path))
+        .expect("file in review")
+}
+
+/// The highlighted row of the file list: a file's path, or a folder's
+/// path with a trailing '/'.
+fn highlighted(app: &App) -> Option<String> {
+    match app.get_selected_tree_item()? {
+        FileTreeItem::File { file_idx, .. } => Some(
+            app.diff_files[file_idx]
+                .display_path()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        FileTreeItem::Directory { path, .. } => Some(format!("{path}/")),
+    }
+}
+
+fn current_file(app: &App) -> String {
+    app.diff_files[app.diff_state.current_file_idx]
+        .display_path()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The mouse wheel scrolls the diff while the file list (or the log pane)
+/// keeps focus. The highlight used to be set to the file's index in the
+/// diff, which is a different row once folders are listed: `app/` for
+/// `app/ui/view.rs`, `view.rs` for `slider.rs`.
+#[test]
+fn wheel_in_the_diff_highlights_the_file_under_the_cursor() {
+    let mut app = review_of(MIXED_TREE);
+    app.diff_state.viewport_height = 6;
+    app.focused_panel = FocusedPanel::FileList;
+
+    let mut visited: Vec<String> = Vec::new();
+    for _ in 0..app.total_lines() {
+        app.scroll_view_down(1);
+        let current = current_file(&app);
+        assert_eq!(
+            highlighted(&app).as_deref(),
+            Some(current.as_str()),
+            "cursor line {}",
+            app.diff_state.cursor_line
+        );
+        if visited.last() != Some(&current) {
+            visited.push(current);
+        }
+    }
+    assert_eq!(
+        visited,
+        [
+            "README.md",
+            "zeta.txt",
+            "app/ui/view.rs",
+            "app/ui/widgets/slider.rs",
+            "docs/guide.md"
+        ]
+    );
+}
+
+/// A file hidden in a collapsed folder has no row: the folder stands in.
+#[test]
+fn moving_into_a_collapsed_folder_highlights_that_folder() {
+    let mut app = review_of(MIXED_TREE);
+    app.toggle_directory("app");
+    app.focused_panel = FocusedPanel::FileList;
+
+    let slider = file_index(&app, "app/ui/widgets/slider.rs");
+    app.diff_state.cursor_line = app.calculate_file_scroll_offset(slider) + 2;
+    app.update_current_file_from_cursor();
+
+    assert_eq!(current_file(&app), "app/ui/widgets/slider.rs");
+    assert_eq!(highlighted(&app).as_deref(), Some("app/"));
+}
+
+/// Clicks, search hits and comment jumps put the cursor on a line through
+/// `move_cursor_to_annotation`; the list follows those too.
+#[test]
+fn jumping_to_a_line_highlights_its_file() {
+    let mut app = review_of(MIXED_TREE);
+    app.focused_panel = FocusedPanel::FileList;
+
+    let guide = file_index(&app, "docs/guide.md");
+    app.move_cursor_to_annotation(app.calculate_file_scroll_offset(guide) + 3);
+
+    assert_eq!(current_file(&app), "docs/guide.md");
+    assert_eq!(highlighted(&app).as_deref(), Some("docs/guide.md"));
+}
+
+/// With the diff focused the frame itself puts the highlight on the
+/// current file; a file in a collapsed folder used to leave it on
+/// whatever row it was on.
+#[test]
+fn diff_focused_frame_highlights_the_collapsed_folder_of_the_current_file() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = review_of(MIXED_TREE);
+    app.toggle_directory("app/ui");
+    app.file_list_state.select(0);
+    app.focused_panel = FocusedPanel::Diff;
+    app.diff_state.current_file_idx = file_index(&app, "app/ui/view.rs");
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, &mut app))
+        .unwrap();
+
+    assert_eq!(highlighted(&app).as_deref(), Some("app/ui/"));
+}

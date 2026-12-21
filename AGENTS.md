@@ -245,6 +245,12 @@ Repository-managed agent integrations:
   `toggle_reviewed_for_file_idx` calls `advance_past_hidden_file()` to land on the next
   visible file (wrapping, then parking at the overview once the queue empties). It runs
   regardless of the `adjust_cursor` argument — the tree selection has to move either way.
+- `file_list_state` holds a row of `build_visible_items()`, never a `file_idx`: the tree
+  has folder rows and lists a folder's own files before its subfolders. Whatever makes a
+  file current from the diff side calls `follow_file_in_tree(file_idx)` (its row, or the
+  collapsed folder hiding it, via `tree_row_for_file`). `render_file_list` re-syncs only
+  while the diff has focus, so a raw index shows up as a wrong highlight whenever the file
+  list or log pane has focus and the wheel scrolls the diff.
 - `file_filter.draft` makes the tree a text-input sub-state of `InputMode::Normal`, the same
   shape as `pr_filter_draft` for the target selector; `main.rs` routes to
   `map_file_tree_prompt_mode` while it is `Some`

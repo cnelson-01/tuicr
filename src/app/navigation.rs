@@ -734,6 +734,7 @@ impl App {
         self.diff_state.cursor_line = idx;
         if let Some(file_idx) = annotation_file_idx(&self.line_annotations[idx]) {
             self.diff_state.current_file_idx = file_idx;
+            self.follow_file_in_tree(file_idx);
         }
         let viewport = self.diff_state.viewport_height.max(1);
         if idx < self.diff_state.scroll_offset {
@@ -1714,27 +1715,27 @@ impl App {
         if self.is_single_file_view {
             return;
         }
-        let mut cumulative = self.review_comments_render_height();
-        if self.diff_state.cursor_line < cumulative {
-            if !self.diff_files.is_empty() {
-                self.diff_state.current_file_idx = 0;
-                self.file_list_state.select(0);
-            }
+        if self.diff_files.is_empty() {
             return;
         }
-        for (i, file) in self.diff_files.iter().enumerate() {
-            let height = self.file_render_height(i, file);
-            if cumulative + height > self.diff_state.cursor_line {
-                self.diff_state.current_file_idx = i;
-                self.file_list_state.select(i);
-                return;
+        let mut cumulative = self.review_comments_render_height();
+        let mut file_idx = self.diff_files.len() - 1;
+        if self.diff_state.cursor_line < cumulative {
+            file_idx = 0;
+        } else {
+            for (i, file) in self.diff_files.iter().enumerate() {
+                let height = self.file_render_height(i, file);
+                if cumulative + height > self.diff_state.cursor_line {
+                    file_idx = i;
+                    break;
+                }
+                cumulative += height;
             }
-            cumulative += height;
         }
-        if !self.diff_files.is_empty() {
-            self.diff_state.current_file_idx = self.diff_files.len() - 1;
-            self.file_list_state.select(self.diff_files.len() - 1);
-        }
+        self.diff_state.current_file_idx = file_idx;
+        // The file's index is not its row in the list (folder rows), and
+        // nothing corrects the row later while another panel has focus.
+        self.follow_file_in_tree(file_idx);
     }
 
     pub fn total_lines(&self) -> usize {
