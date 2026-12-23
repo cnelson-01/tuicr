@@ -9,10 +9,11 @@ pub(crate) mod raw;
 pub mod repository;
 pub mod staging;
 mod status;
+mod submodule_push;
 
 use crate::vcs::traits::{
     BlameLine, BranchInfo, CommitQuery, HunkScope, LinePick, RebaseAction, RebaseStep, ResetMode,
-    StashEntry, StatusEntry,
+    StashEntry, StatusEntry, SubmodulePush, SubmodulePushPlan,
 };
 use chrono::{DateTime, TimeZone, Utc};
 use std::collections::HashMap;
@@ -982,6 +983,14 @@ impl VcsBackend for GitBackend {
                 ))
             }
         }
+    }
+
+    fn submodule_push_plan(&self, outgoing: &[&str]) -> Result<SubmodulePushPlan> {
+        submodule_push::plan(&self.info().root_path, outgoing)
+    }
+
+    fn push_submodule(&self, push: &SubmodulePush) -> Result<()> {
+        submodule_push::push(&self.info().root_path, push)
     }
 
     fn rebase_interactive(&self, base: Option<&str>, steps: &[RebaseStep]) -> Result<()> {

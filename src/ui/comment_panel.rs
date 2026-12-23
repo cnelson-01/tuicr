@@ -19,6 +19,26 @@ use crate::ui::styles;
 const BORDER_PREFIX: &str = "    │  ";
 const BORDER_PREFIX_WIDTH: usize = 7;
 
+/// Break `text` at spaces into lines of at most `width` cells; a word longer
+/// than a line is cut.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = vec![String::new()];
+    for word in text.split_whitespace() {
+        for (i, piece) in wrap_segments(word, width).into_iter().enumerate() {
+            let line = lines.last_mut().expect("starts with one line");
+            if line.is_empty() {
+                line.push_str(piece);
+            } else if i == 0 && line.width() + 1 + piece.width() <= width {
+                line.push(' ');
+                line.push_str(piece);
+            } else {
+                lines.push(piece.to_string());
+            }
+        }
+    }
+    lines
+}
+
 /// Split `text` into segments whose display width each fits within `content_area`.
 /// Returns a single-element vec when the text already fits. The returned slices
 /// borrow from `text`, so the caller must keep `text` alive while iterating.
@@ -635,27 +655,63 @@ pub fn render_confirm_dialog(frame: &mut Frame, app: &App, message: &str) {
 }
 
 /// A confirmation with lines of detail under the question (the commits a
-/// push sends), sized to fit them.
+/// push sends), sized to fit them. The question and `warnings` wrap and the
+/// detail gives way when the screen is short, so that neither a warning nor
+/// the answers can end up out of sight.
 pub fn render_confirm_dialog_with_detail(
     frame: &mut Frame,
     app: &App,
     message: &str,
+    warnings: &[String],
     detail: &[String],
 ) {
     let theme = &app.theme;
     let screen = frame.area();
     let widest = detail
         .iter()
-        .map(|l| l.chars().count())
-        .chain(std::iter::once(message.chars().count()))
+        .chain(warnings)
+        .map(|l| l.width())
+        .chain(std::iter::once(message.width()))
         .max()
         .unwrap_or(0) as u16;
-    let width = (widest + 6).clamp(40, screen.width.saturating_sub(4).max(40));
-    let height = (detail.len() as u16 + 7).min(screen.height.saturating_sub(2));
+    let width = (widest + 6)
+        .clamp(40, screen.width.saturating_sub(4).max(40))
+        .min(screen.width);
+    // Two borders, and a blank cell inside each.
+    let text_width = (width as usize).saturating_sub(4);
+
+    let mut lines = vec![Line::from("")];
+    lines.extend(wrap_words(message, text_width).into_iter().map(|line| {
+        Line::from(Span::styled(
+            format!(" {line}"),
+            Style::default().add_modifier(Modifier::BOLD),
+        ))
+    }));
+    lines.push(Line::from(""));
+    if !warnings.is_empty() {
+        for warning in warnings {
+            let wrapped = wrap_words(warning, text_width.saturating_sub(2));
+            for (i, line) in wrapped.into_iter().enumerate() {
+                let mark = if i == 0 { "!" } else { " " };
+                lines.push(Line::from(Span::styled(
+                    format!(" {mark} {line}"),
+                    styles::pending_style(theme),
+                )));
+            }
+        }
+        if !detail.is_empty() {
+            lines.push(Line::from(""));
+        }
+    }
+
+    // Borders, and the answers with the blank line above them.
+    let height = ((lines.len() + detail.len()) as u16)
+        .saturating_add(4)
+        .min(screen.height.saturating_sub(2));
     let area = Rect {
         x: screen.x + screen.width.saturating_sub(width) / 2,
         y: screen.y + screen.height.saturating_sub(height) / 2,
-        width: width.min(screen.width),
+        width,
         height,
     };
     frame.render_widget(Clear, area);
@@ -667,27 +723,26 @@ pub fn render_confirm_dialog_with_detail(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut lines = vec![
-        Line::from(""),
-        Line::from(Span::styled(
-            format!(" {message}"),
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
-    let room = (inner.height as usize).saturating_sub(5);
-    for line in detail.iter().take(room) {
+    let above_answers = (inner.height as usize).saturating_sub(2);
+    let room = above_answers.saturating_sub(lines.len());
+    let shown = if detail.len() > room {
+        room.saturating_sub(1)
+    } else {
+        detail.len()
+    };
+    for line in &detail[..shown] {
         lines.push(Line::from(Span::styled(
             format!(" {line}"),
             Style::default().fg(theme.fg_secondary),
         )));
     }
-    if detail.len() > room {
+    if detail.len() > shown {
         lines.push(Line::from(Span::styled(
-            format!(" \u{2026} and {} more", detail.len() - room),
+            format!(" \u{2026} and {} more", detail.len() - shown),
             Style::default().fg(theme.fg_dim),
         )));
     }
+    lines.truncate(above_answers);
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::styled("  [Y]", Style::default().add_modifier(Modifier::BOLD)),

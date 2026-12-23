@@ -4,9 +4,11 @@
 use std::sync::{Arc, Mutex};
 
 use super::log_pane_tests::build_review_app;
+use crate::app::remote::run_remote_op;
 use crate::app::*;
 use crate::model::FileStatus;
 use crate::vcs::traits::VcsType;
+use crate::vcs::{SubmodulePush, SubmodulePushPlan, UnpushableSubmodule};
 
 type Script = Vec<(
     &'static str,
@@ -17,6 +19,7 @@ struct ScriptedGit {
     info: VcsInfo,
     script: Script,
     calls: Arc<Mutex<Vec<String>>>,
+    submodules: SubmodulePushPlan,
 }
 
 impl VcsBackend for ScriptedGit {
@@ -61,9 +64,30 @@ impl VcsBackend for ScriptedGit {
             None => Err(TuicrError::VcsCommand(format!("unscripted: {line}"))),
         }
     }
+
+    fn submodule_push_plan(&self, _outgoing: &[&str]) -> Result<SubmodulePushPlan> {
+        Ok(self.submodules.clone())
+    }
+
+    /// Answered by the script like any git command: `submodule push <path>`.
+    fn push_submodule(&self, push: &SubmodulePush) -> Result<()> {
+        self.run_git(&["submodule", "push", push.path.to_str().unwrap()], true)
+            .map(|_| ())
+    }
+
+    fn push(&self) -> Result<String> {
+        self.run_git(&["push"], true)
+    }
 }
 
 fn app_with_git(script: Script) -> (App, Arc<Mutex<Vec<String>>>) {
+    app_with_submodules(script, SubmodulePushPlan::default())
+}
+
+fn app_with_submodules(
+    script: Script,
+    submodules: SubmodulePushPlan,
+) -> (App, Arc<Mutex<Vec<String>>>) {
     let mut app = build_review_app(&["a"]);
     let calls = Arc::new(Mutex::new(Vec::new()));
     let info = VcsInfo {
@@ -77,8 +101,255 @@ fn app_with_git(script: Script) -> (App, Arc<Mutex<Vec<String>>>) {
         info,
         script,
         calls: calls.clone(),
+        submodules,
     });
     (app, calls)
+}
+
+fn submodule_push(path: &str, commits: usize) -> SubmodulePush {
+    SubmodulePush {
+        path: path.into(),
+        commit: "f".repeat(40),
+        remote: "origin".to_string(),
+        branch: "main".to_string(),
+        detached: false,
+        track: None,
+        count: commits,
+        commits: (1..=commits).map(|i| format!("sub{i:04} s{i}")).collect(),
+    }
+}
+
+/// `main`, `ahead` of `origin/main` by the commits in `log`.
+fn push_script(ahead: &'static str, log: &'static str) -> Script {
+    vec![
+        ("rev-parse --git-dir", Ok(".git\n")),
+        ("rev-parse --abbrev-ref", Ok("origin/main\n")),
+        ("rev-list --left-right", Ok(ahead)),
+        ("log --format=%h %s", Ok(log)),
+    ]
+}
+
+fn screen(app: &mut App, width: u16, height: u16) -> String {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, app))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    (0..height)
+        .map(|y| {
+            let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            row.trim_end().to_string() + "\n"
+        })
+        .collect()
+}
+
+#[test]
+fn push_preview_lists_submodules_before_the_branch() {
+    let mut detached = submodule_push("lib/b", 1);
+    detached.detached = true;
+    let plan = SubmodulePushPlan {
+        pushes: vec![submodule_push("lib/a", 2), detached],
+        blocked: Vec::new(),
+    };
+    let (mut app, _) = app_with_submodules(push_script("1\t0\n", "abc1234 bump\n"), plan.clone());
+    app.push_preview(false);
+    let pending = app.pending_git.as_ref().expect("push pending");
+    assert_eq!(
+        pending.prompt,
+        "Push 2 submodules, then 1 commit from main to origin/main?"
+    );
+    assert_eq!(
+        pending.detail,
+        [
+            "lib/a \u{2192} origin/main",
+            "  sub0001 s1",
+            "  sub0002 s2",
+            "lib/b \u{2192} origin/main (detached HEAD there)",
+            "  sub0001 s1",
+            "main \u{2192} origin/main",
+            "  abc1234 bump",
+        ]
+    );
+    assert!(pending.warnings.is_empty());
+    assert_eq!(
+        pending.then,
+        GitThen::SubmodulesThenRemote(plan.pushes, RemoteOp::Push)
+    );
+}
+
+#[test]
+fn push_preview_shortens_a_long_submodule_list() {
+    let plan = SubmodulePushPlan {
+        pushes: vec![submodule_push("lib/a", 30)],
+        blocked: Vec::new(),
+    };
+    let (mut app, _) = app_with_submodules(push_script("1\t0\n", "abc1234 bump\n"), plan);
+    app.push_preview(false);
+    let detail = &app.pending_git.as_ref().unwrap().detail;
+    assert_eq!(detail[9], "  \u{2026} and 22 more");
+    assert_eq!(detail[10], "main \u{2192} origin/main");
+}
+
+#[test]
+fn an_up_to_date_branch_still_pushes_what_its_submodules_lack() {
+    let plan = SubmodulePushPlan {
+        pushes: vec![submodule_push("lib/a", 1)],
+        blocked: Vec::new(),
+    };
+    let (mut app, _) = app_with_submodules(push_script("0\t0\n", ""), plan.clone());
+    app.push_preview(false);
+    let pending = app.pending_git.as_ref().expect("submodule push pending");
+    assert_eq!(
+        pending.prompt,
+        "Push 1 submodule? main is up to date with origin/main"
+    );
+    assert_eq!(
+        pending.then,
+        GitThen::SubmodulesThenRemote(plan.pushes, RemoteOp::PushSubmodules)
+    );
+}
+
+fn blocked_plan() -> SubmodulePushPlan {
+    SubmodulePushPlan {
+        pushes: Vec::new(),
+        blocked: vec![UnpushableSubmodule {
+            path: "lib/a".into(),
+            commit: "1234567".to_string(),
+            reason: "its branch main has diverged from origin/main".to_string(),
+        }],
+    }
+}
+
+#[test]
+fn a_submodule_that_cannot_be_pushed_warns_and_still_asks() {
+    let (mut app, _) = app_with_submodules(push_script("1\t0\n", "abc1234 bump\n"), blocked_plan());
+    app.push_preview(false);
+    let pending = app.pending_git.as_ref().expect("push pending");
+    assert_eq!(
+        pending.prompt,
+        "Push 1 commit from main to origin/main anyway?"
+    );
+    assert_eq!(
+        pending.warnings,
+        ["lib/a at 1234567 is on no remote and won't be pushed: \
+          its branch main has diverged from origin/main"]
+    );
+    assert_eq!(pending.then, GitThen::Remote(RemoteOp::Push));
+
+    let (mut app, _) = app_with_submodules(push_script("0\t0\n", ""), blocked_plan());
+    app.push_preview(false);
+    assert!(app.pending_git.is_none(), "there is nothing to say yes to");
+    let message = &app.message.as_ref().expect("a warning").content;
+    assert!(message.contains("lib/a at 1234567"), "{message}");
+}
+
+#[test]
+fn a_force_push_leaves_the_submodules_unforced() {
+    let plan = SubmodulePushPlan {
+        pushes: vec![submodule_push("lib/a", 1)],
+        blocked: Vec::new(),
+    };
+    let (mut app, _) = app_with_submodules(push_script("1\t1\n", "abc1234 bump\n"), plan.clone());
+    app.push_preview(true);
+    let pending = app.pending_git.as_ref().expect("push pending");
+    assert_eq!(
+        pending.prompt,
+        "Push 1 submodule, then force-push (with lease) 1 commit from main to origin/main?"
+    );
+    assert_eq!(
+        pending.then,
+        GitThen::SubmodulesThenRemote(plan.pushes, RemoteOp::ForcePush)
+    );
+}
+
+#[test]
+fn submodules_are_pushed_before_the_branch() {
+    let (app, calls) = app_with_git(vec![
+        ("submodule push", Ok("")),
+        ("push", Ok("Pushed 1 commit from main to origin/main")),
+    ]);
+    let submodules = [submodule_push("lib/a", 2), submodule_push("lib/b", 1)];
+    let summary = run_remote_op(app.vcs.as_ref(), RemoteOp::Push, &submodules).unwrap();
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        ["submodule push lib/a", "submodule push lib/b", "push"]
+    );
+    assert_eq!(
+        summary,
+        "Pushed lib/a (2 commits to origin/main), lib/b (1 commit to origin/main) \
+         \u{b7} Pushed 1 commit from main to origin/main"
+    );
+}
+
+#[test]
+fn a_failed_submodule_push_stops_everything_after_it() {
+    let (app, calls) = app_with_git(vec![
+        ("submodule push lib/a", Ok("")),
+        ("submodule push lib/b", Err("! [rejected] main -> main")),
+        ("submodule push lib/c", Ok("")),
+        ("push", Ok("Pushed")),
+    ]);
+    let submodules = ["lib/a", "lib/b", "lib/c"].map(|path| submodule_push(path, 1));
+    let error = run_remote_op(app.vcs.as_ref(), RemoteOp::Push, &submodules)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        ["submodule push lib/a", "submodule push lib/b"],
+        "neither the next submodule nor the branch may go out"
+    );
+    assert!(
+        error.contains(
+            "lib/b (so main was not pushed) after lib/a (1 commit to origin/main) went out: \
+             ! [rejected] main -> main"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_failed_branch_push_says_the_submodules_went_out() {
+    let (app, _) = app_with_git(vec![
+        ("submodule push", Ok("")),
+        ("push", Err("could not read from remote")),
+    ]);
+    let error = run_remote_op(
+        app.vcs.as_ref(),
+        RemoteOp::Push,
+        &[submodule_push("lib/a", 1)],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains(
+            "lib/a (1 commit to origin/main) went out, but not main: could not read from remote"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_push_dialog_keeps_warnings_and_answers_on_a_small_screen() {
+    let mut plan = blocked_plan();
+    plan.pushes = vec![submodule_push("lib/b", 9), submodule_push("lib/c", 9)];
+    let (mut app, _) = app_with_submodules(push_script("1\t0\n", "abc1234 bump\n"), plan);
+    app.push_preview(false);
+    let small = screen(&mut app, 60, 16);
+    assert!(
+        small.contains("! lib/a at 1234567 is on no remote"),
+        "{small}"
+    );
+    assert!(small.contains("has diverged from"), "{small}");
+    assert!(small.contains("lib/b \u{2192} origin/main"), "{small}");
+    assert!(small.contains(" more"), "{small}");
+    assert!(small.contains("[Y]es    [N]o"), "{small}");
+
+    let large = screen(&mut app, 120, 50);
+    assert!(large.contains("main \u{2192} origin/main"), "{large}");
+    assert!(large.contains("abc1234 bump"), "{large}");
+    assert!(!large.contains(" more"), "{large}");
+    assert!(large.contains("[Y]es    [N]o"), "{large}");
 }
 
 #[test]

@@ -493,7 +493,7 @@ being typed starts with a dot.
 | `:fetch` | Fetch every remote one by one (pruning, no submodules, never prompting) in the background; the status bar sums up what moved (`origin/main +3`) and names any remote that failed, such as one that wants credentials |
 | `:fetchall` | Fetch every remote of every repository on the repo switcher's list, in the background, four repositories at a time. The status bar counts (`Fetching 3/12`), then sums up; see [Fetch all](#fetch-all) |
 | `:pull` / `:pull!` | Pull the upstream: fast-forward only, or rebase onto it with `!` (uncommitted changes are autostashed around the rebase) |
-| `:push` | Show the commits that would be pushed and where, then push on `y` (the upstream, set on `origin` when missing). Refuses when the branch is behind its upstream. Never prompts for credentials |
+| `:push` | Show the commits that would be pushed and where, then push on `y` (the upstream, set on `origin` when missing). Refuses when the branch is behind its upstream. Never prompts for credentials. Submodule commits the branch records that are on no remote are listed too and go first; see [Pushing submodules](#pushing-submodules) |
 | `:push!` | Force-push with `--force-with-lease` after the same preview, for history you rewrote (reword, drop, fixup); the lease refuses if the remote moved since your last fetch |
 | `:merge <branch>` | Merge `<branch>` into the current branch (`--no-edit`). On conflicts, `:merge` opens the resolver, `:continue` finishes, `:abort` backs out |
 | `:rebase <branch>` | Rebase the current branch onto `<branch>` |
@@ -905,6 +905,38 @@ walked.
 A nested file's diff is read through a backend opened on the submodule (the header names
 it: `lib/sub · unstaged`); `s` / `u` in that diff stage whole files inside the submodule, and
 hunk staging is not available there.
+
+### Pushing submodules
+
+A superproject commit only names a submodule commit; if that commit is on no remote, nobody
+who pulls can check it out. `:push` and `:push!` therefore look up every submodule commit the
+branch records, nested submodules included, and list the ones no remote has, with the branch
+each goes to:
+
+```
+Push 1 submodule, then 1 commit from main to origin/main?
+
+lib/sub → origin/main
+  70f1b0e sub three
+  f0a1578 sub two
+main → origin/main
+  1c0ffee bump lib/sub
+```
+
+`y` pushes the submodules in the order shown, then the branch. If one of them fails, everything
+after it stays unpushed. When the branch itself is up to date but a submodule commit it records
+is still missing from its remote, `:push` offers the submodules alone.
+
+- Only what a commit records is pushed. Commits a submodule has beyond the recorded one, and a
+  moved pointer that is not committed yet, stay local.
+- A commit goes where `git push` would send its branch in the submodule. One made on a detached
+  HEAD, which is how `git submodule update` leaves a submodule, goes to the branch `.gitmodules`
+  names, else the remote's default branch, and the list says `(detached HEAD there)`.
+- A submodule is never force-pushed, not even by `:push!`.
+- A recorded commit that can't be pushed from here (its branch has diverged, it is on no branch,
+  the submodule has no remote) is a warning above the list. `y` pushes the rest anyway; to sort
+  the submodule out first, answer `n` and open it with `:repo <path>`.
+- What is on a remote is judged by the last fetch.
 
 ## Log pane
 

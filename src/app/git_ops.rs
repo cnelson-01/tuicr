@@ -1,13 +1,19 @@
 //! Branch, tag, and in-progress-operation commands from an IDE's branch
 //! popup and VCS menu: merge into current, rebase current onto,
 //! continue / skip, delete / rename / track a branch, delete a tag, and a
-//! push preview that lists the outgoing commits (with force-with-lease).
+//! push preview that lists the outgoing commits (with force-with-lease)
+//! and the submodule commits that have to be pushed before them.
 //! Local commands run synchronously through [`VcsBackend::run_git`]; pushes
 //! go through the remote worker so the UI stays live.
 //!
 //! [`VcsBackend::run_git`]: crate::vcs::traits::VcsBackend::run_git
 
 use super::{App, ConfirmAction, InputMode, RemoteOp};
+use crate::vcs::{SubmodulePush, SubmodulePushPlan};
+
+/// Commits listed under each submodule in the push preview, so that several
+/// submodules leave room for the branch's own.
+const SUBMODULE_COMMITS_SHOWN: usize = 8;
 
 /// Header facts about the checked-out branch: its upstream, how far it has
 /// diverged, and any merge / rebase / cherry-pick / revert in progress.
@@ -27,17 +33,72 @@ pub enum GitThen {
     Local(Vec<String>),
     /// Start this network operation on the worker.
     Remote(RemoteOp),
+    /// Push these submodules in order, then start the operation.
+    SubmodulesThenRemote(Vec<SubmodulePush>, RemoteOp),
 }
 
 /// A git command waiting on a yes/no, with what to show while it waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingGit {
     pub prompt: String,
+    /// What to know before saying yes, shown above the detail.
+    pub warnings: Vec<String>,
     /// Extra lines under the prompt (the commits a push would send).
     pub detail: Vec<String>,
     pub then: GitThen,
     /// Message after a successful local run.
     pub done: String,
+}
+
+fn count_submodules(submodules: &[SubmodulePush]) -> String {
+    match submodules.len() {
+        1 => "1 submodule".to_string(),
+        n => format!("{n} submodules"),
+    }
+}
+
+/// `lib/sub → origin/main` with its commits indented under it, for each
+/// submodule in the order they are pushed.
+fn submodule_push_detail(submodules: &[SubmodulePush]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for push in submodules {
+        lines.push(format!(
+            "{} \u{2192} {}/{}{}",
+            push.path.display(),
+            push.remote,
+            push.branch,
+            if push.detached {
+                " (detached HEAD there)"
+            } else {
+                ""
+            }
+        ));
+        // One row too many shows as itself rather than as "1 more".
+        let shown = if push.count <= SUBMODULE_COMMITS_SHOWN + 1 {
+            push.count
+        } else {
+            SUBMODULE_COMMITS_SHOWN
+        };
+        lines.extend(push.commits.iter().take(shown).map(|c| format!("  {c}")));
+        if push.count > shown {
+            lines.push(format!("  \u{2026} and {} more", push.count - shown));
+        }
+    }
+    lines
+}
+
+fn blocked_submodule_warnings(plan: &SubmodulePushPlan) -> Vec<String> {
+    plan.blocked
+        .iter()
+        .map(|b| {
+            format!(
+                "{} at {} is on no remote and won't be pushed: {}",
+                b.path.display(),
+                b.commit,
+                b.reason
+            )
+        })
+        .collect()
 }
 
 impl App {
@@ -231,6 +292,7 @@ impl App {
             Err(e) if e.to_string().contains("not fully merged") => {
                 self.confirm_git(PendingGit {
                     prompt: format!("{name} is not fully merged. Delete it anyway?"),
+                    warnings: Vec::new(),
                     detail: vec!["Its commits stay reachable only from the reflog.".to_string()],
                     then: GitThen::Local(vec!["branch".into(), "-D".into(), name.into()]),
                     done: format!("Deleted branch {name}"),
@@ -271,6 +333,7 @@ impl App {
     pub fn delete_tag(&mut self, name: &str) {
         self.confirm_git(PendingGit {
             prompt: format!("Delete tag {name}?"),
+            warnings: Vec::new(),
             detail: vec!["Only the local tag; a pushed tag stays on the remote.".to_string()],
             then: GitThen::Local(vec!["tag".into(), "-d".into(), name.into()]),
             done: format!("Deleted tag {name}"),
@@ -280,6 +343,11 @@ impl App {
     /// `:push` / `:push!` — list what would be pushed and where, then push
     /// on yes. `force` uses `--force-with-lease`, which refuses when the
     /// remote moved since the last fetch.
+    ///
+    /// Submodule commits the branch records and no remote has are listed
+    /// too, and go first. One that can't be pushed from here is a warning,
+    /// not a refusal: only the user knows whether that is fine. A submodule
+    /// is never force-pushed, whatever `force` says about the branch.
     pub fn push_preview(&mut self, force: bool) {
         let Some(branch) = self.current_branch() else {
             self.set_warning("HEAD is detached; check out a branch to push");
@@ -294,38 +362,63 @@ impl App {
                 format!("origin/{branch} (new, sets upstream)"),
             ),
         };
-        let log_args: Vec<&str> = if range.is_empty() {
-            vec![
-                "log",
-                "--format=%h %s",
-                "-n",
-                "50",
-                "HEAD",
-                "--not",
-                "--remotes",
-            ]
+        let outgoing: Vec<&str> = if range.is_empty() {
+            vec!["HEAD", "--not", "--remotes"]
         } else {
-            vec!["log", "--format=%h %s", "-n", "50", &range]
+            vec![&range]
         };
+        let mut log_args = vec!["log", "--format=%h %s", "-n", "50"];
+        log_args.extend(&outgoing);
         let commits: Vec<String> = self
             .vcs
             .run_git(&log_args, false)
             .map(|out| out.lines().map(str::to_string).collect())
             .unwrap_or_default();
-        if commits.is_empty() && !force {
-            self.set_message(format!(
-                "Nothing to push: {branch} is up to date with {target}"
-            ));
-            return;
-        }
-        if status.behind > 0 && !force {
+        let nothing_to_push = commits.is_empty() && !force;
+        if status.behind > 0 && !force && !nothing_to_push {
             self.set_warning(format!(
                 "{branch} is {} behind {target}: :pull first, or :push! to force (with lease)",
                 status.behind
             ));
             return;
         }
-        let mut detail: Vec<String> = commits.iter().map(|c| format!("  {c}")).collect();
+        let (submodules, warnings) = match self.vcs.submodule_push_plan(&outgoing) {
+            Ok(plan) => {
+                let warnings = blocked_submodule_warnings(&plan);
+                (plan.pushes, warnings)
+            }
+            Err(e) => (
+                Vec::new(),
+                vec![format!(
+                    "Could not check the submodules: {}",
+                    e.to_string().trim()
+                )],
+            ),
+        };
+        if nothing_to_push {
+            let up_to_date = format!("{branch} is up to date with {target}");
+            if submodules.is_empty() {
+                match warnings.first() {
+                    Some(warning) => self
+                        .set_warning(format!("Nothing to push: {up_to_date} \u{00b7} {warning}")),
+                    None => self.set_message(format!("Nothing to push: {up_to_date}")),
+                }
+                return;
+            }
+            self.confirm_git(PendingGit {
+                prompt: format!("Push {}? {up_to_date}", count_submodules(&submodules)),
+                warnings,
+                detail: submodule_push_detail(&submodules),
+                then: GitThen::SubmodulesThenRemote(submodules, RemoteOp::PushSubmodules),
+                done: String::new(),
+            });
+            return;
+        }
+        let mut detail = submodule_push_detail(&submodules);
+        if !submodules.is_empty() {
+            detail.push(format!("{branch} \u{2192} {target}"));
+        }
+        detail.extend(commits.iter().map(|c| format!("  {c}")));
         if force && status.behind > 0 {
             detail.push(format!(
                 "Overwrites {} commit{} on {target}",
@@ -334,22 +427,33 @@ impl App {
             ));
         }
         let n = commits.len();
-        let verb = if force {
-            "Force-push (with lease)"
+        let verb = match (submodules.is_empty(), force) {
+            (true, false) => "Push".to_string(),
+            (true, true) => "Force-push (with lease)".to_string(),
+            (false, false) => format!("Push {}, then", count_submodules(&submodules)),
+            (false, true) => format!(
+                "Push {}, then force-push (with lease)",
+                count_submodules(&submodules)
+            ),
+        };
+        let op = if force {
+            RemoteOp::ForcePush
         } else {
-            "Push"
+            RemoteOp::Push
         };
         self.confirm_git(PendingGit {
             prompt: format!(
-                "{verb} {n} commit{} from {branch} to {target}?",
-                if n == 1 { "" } else { "s" }
+                "{verb} {n} commit{} from {branch} to {target}{}?",
+                if n == 1 { "" } else { "s" },
+                if warnings.is_empty() { "" } else { " anyway" }
             ),
+            warnings,
             detail,
-            then: GitThen::Remote(if force {
-                RemoteOp::ForcePush
+            then: if submodules.is_empty() {
+                GitThen::Remote(op)
             } else {
-                RemoteOp::Push
-            }),
+                GitThen::SubmodulesThenRemote(submodules, op)
+            },
             done: String::new(),
         });
     }
@@ -376,6 +480,9 @@ impl App {
                 }
             }
             GitThen::Remote(op) => self.start_remote_op(op),
+            GitThen::SubmodulesThenRemote(submodules, op) => {
+                self.start_remote_op_after_submodules(op, submodules);
+            }
         }
     }
 

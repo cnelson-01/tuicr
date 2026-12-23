@@ -34,7 +34,8 @@ pub use pr_noop::PrNoopVcs;
 pub use traits::{
     BlameLine, ChangeArea, ChangeKind, CommitInfo, CommitQuery, DiffWhitespaceMode, HunkScope,
     MainTrack, MergeConflictInfo, ResetMode, ResolvedRevisionRange, RevisionDiffTarget, StashEntry,
-    StatusEntry, SubmoduleState, VcsBackend, VcsChangeStatus, VcsInfo, WhitespaceAutoPolicy,
+    StatusEntry, SubmodulePush, SubmodulePushPlan, SubmoduleState, UnpushableSubmodule, VcsBackend,
+    VcsChangeStatus, VcsInfo, WhitespaceAutoPolicy,
 };
 
 use std::collections::HashMap;

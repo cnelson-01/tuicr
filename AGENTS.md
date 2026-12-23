@@ -32,7 +32,7 @@ src/
 │   ├── rewritten_review.rs # A commit review follows its commits through amend / reword / fixup / drop / rebase / `:undo` (match by author + author date, session file moved to the new ids)
 │   ├── commit_filter.rs # Log filter prompt (`/`): CommitQuery over message / author / path / branch / ref, live search
 │   ├── compare.rs       # `:compare A B` / branch picker compare: load a revision range as the review in-TUI
-│   ├── remote.rs        # `:fetch` / `:pull` / `:push` on a worker thread, with summaries and post-op refresh
+│   ├── remote.rs        # `:fetch` / `:pull` / `:push` on a worker thread, with summaries and post-op refresh; `run_remote_op` pushes the submodules of a push first and stops at the first that fails
 │   ├── launch.rs        # `LaunchSettings` (CLI + config, resolved once in `main.rs`), `finish_launch`, and `switch_repo`: build a second `App` on another repository and swap it in
 │   ├── repos.rs         # Repo switcher (`<leader>r`, `:repos`): picker over the recent repositories, fuzzy match, `:repo <path>` with `~` and directory completion
 │   ├── fetch_all.rs     # `:fetchall`: every recent repository's remotes on a bounded worker pool, per-repository state, summary, refresh of the repository on screen
@@ -48,7 +48,7 @@ src/
 │   ├── code_comments.rs # Comments written in the code view (`c` / `i` / `dd` there), the code snippet kept with each line comment, and the comment-context hunks the diff gains for comments outside the review's own hunks (`install_comment_context`)
 │   ├── layout.rs        # Side-by-side split %, file tree width %, splitter drag, zen mode, half-screen pans, ignore-whitespace
 │   ├── palette.rs       # Command palette (`Ctrl-p`): ranks the action catalog, runs entries by replaying their keys
-│   ├── git_ops.rs       # Merge / rebase onto / continue / skip, branch delete / rename / upstream, tag delete, push preview, header RepoStatus
+│   ├── git_ops.rs       # Merge / rebase onto / continue / skip, branch delete / rename / upstream, tag delete, push preview (submodules first, `GitThen::SubmodulesThenRemote`), header RepoStatus
 │   ├── rebase_editor.rs # Interactive rebase editor (`i` in the log): reorder, pick / reword / squash / fixup / drop
 │   └── console.rs       # `:console` view state over git_console
 ├── error.rs             # Error types (TuicrError enum)
@@ -99,6 +99,7 @@ src/
 │   │   ├── diff.rs      # get_working_tree_diff(), get_commit_range_diff()
 │   │   ├── conflict_paths.rs # Conflicts with no text to merge (submodule, deleted path, binary): describe the sides, take one whole (index plumbing)
 │   │   ├── status.rs    # `git status --porcelain=v2` → StatusEntry rows, submodule walk, per-worktree stage/unstage/discard/commit
+│   │   ├── submodule_push.rs # What `:push` owes its submodules: recorded commits on no remote → where each is pushed (`plan`, nested first) or why it can't be; `push` sends `<sha>:refs/heads/<branch>`, never forced
 │   │   ├── fetch.rs     # fetch_remotes(root, mode): every remote of one repository, non-interactive, no backend and no working directory (`:fetch` and fetch-all); git_common_dir()
 │   │   ├── file_view.rs # What the code view reads, through the git CLI with the repo root only (Send, for worker threads): list_files, read_file, file_history (`--follow`), blame (porcelain), line marks of a commit / of the working tree
 │   │   └── context.rs   # fetch_context_lines() for gap expansion

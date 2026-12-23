@@ -417,6 +417,47 @@ impl SubmoduleState {
     }
 }
 
+/// A submodule commit the superproject records and no remote of the
+/// submodule has, with the push that puts it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmodulePush {
+    /// The submodule, relative to the repository root.
+    pub path: PathBuf,
+    /// The recorded commit (full id): what is pushed, and no further.
+    pub commit: String,
+    pub remote: String,
+    /// The branch on `remote` it goes to.
+    pub branch: String,
+    /// The commit is on no local branch of the submodule.
+    pub detached: bool,
+    /// The local branch to give `remote/branch` as its upstream.
+    pub track: Option<String>,
+    /// How many commits the push sends.
+    pub count: usize,
+    /// `<short id> <subject>` of the newest of them, newest first.
+    pub commits: Vec<String>,
+}
+
+/// A recorded submodule commit no remote has, and that can't be pushed from
+/// here as things are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpushableSubmodule {
+    /// The submodule, relative to the repository root.
+    pub path: PathBuf,
+    /// The recorded commit (short id).
+    pub commit: String,
+    pub reason: String,
+}
+
+/// What pushing the checked-out branch needs from the submodules.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubmodulePushPlan {
+    /// In the order to push them: a nested submodule before the one that
+    /// records it, and all of them before the superproject.
+    pub pushes: Vec<SubmodulePush>,
+    pub blocked: Vec<UnpushableSubmodule>,
+}
+
 /// One row of `git status`, for the changes window.
 ///
 /// A path that is both staged and modified again appears twice, once in
@@ -1137,6 +1178,21 @@ pub trait VcsBackend: Send {
     fn push(&self) -> Result<String> {
         Err(crate::error::TuicrError::UnsupportedOperation(
             "Pushing is not supported for this VCS".into(),
+        ))
+    }
+
+    /// The recorded submodule commits that have to be on their remotes for
+    /// a push of HEAD to be usable, where `outgoing` are the `rev-list`
+    /// arguments naming the commits it sends. Reads local refs only. Empty
+    /// for a VCS without submodules.
+    fn submodule_push_plan(&self, _outgoing: &[&str]) -> Result<SubmodulePushPlan> {
+        Ok(SubmodulePushPlan::default())
+    }
+
+    /// Push one submodule's recorded commit, never forcing.
+    fn push_submodule(&self, _push: &SubmodulePush) -> Result<()> {
+        Err(crate::error::TuicrError::UnsupportedOperation(
+            "Submodules are not supported for this VCS".into(),
         ))
     }
 

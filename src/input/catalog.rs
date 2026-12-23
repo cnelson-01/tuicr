@@ -315,7 +315,7 @@ pub const ENTRIES: &[Entry] = &[
     e(Global, "Remote", ":fetch", "Fetch every remote", Cmd("fetch")),
     e(Global, "Remote", ":pull", "Pull, fast-forward only", Cmd("pull")),
     e(Global, "Remote", ":pull!", "Pull with rebase", Cmd("pull!")),
-    e(Global, "Remote", ":push", "Push: review the outgoing commits first", Cmd("push")),
+    e(Global, "Remote", ":push", "Push: review the outgoing commits (and submodules) first", Cmd("push")),
     e(Global, "Remote", ":push!", "Force-push with lease (after rewriting history)", Cmd("push!")),
     e(Global, "Remote", ":push --tags", "Push every tag", Cmd("push --tags")),
     e(Global, "Remote", ":fetchall", "Fetch all recent repositories", Cmd("fetchall")),

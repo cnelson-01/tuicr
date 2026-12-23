@@ -338,6 +338,7 @@ fn render_active_confirm(frame: &mut Frame, app: &App) {
                     frame,
                     app,
                     &pending.prompt,
+                    &pending.warnings,
                     &pending.detail,
                 );
                 return;

@@ -2,12 +2,14 @@
 //! the network, so each runs on a worker thread with its own VCS handle
 //! while the status bar shows what is in flight; the main loop installs
 //! the result, reopens the VCS so branch state is current, and refreshes
-//! whatever is on screen.
+//! whatever is on screen. A push first sends the submodule commits the
+//! branch records, and stops there if one of them does not arrive.
 
 use std::sync::mpsc::Receiver;
 
 use super::{App, InputMode};
-use crate::error::Result;
+use crate::error::{Result, TuicrError};
+use crate::vcs::{SubmodulePush, VcsBackend};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteOp {
@@ -21,6 +23,9 @@ pub enum RemoteOp {
     ForcePush,
     /// `git push --tags` to the default remote.
     PushTags,
+    /// Only the submodule commits HEAD records; the branch itself has
+    /// nothing to push.
+    PushSubmodules,
 }
 
 impl RemoteOp {
@@ -31,6 +36,7 @@ impl RemoteOp {
             Self::Push => "Pushing",
             Self::ForcePush => "Force-pushing",
             Self::PushTags => "Pushing tags",
+            Self::PushSubmodules => "Pushing submodules",
         }
     }
 
@@ -42,6 +48,7 @@ impl RemoteOp {
             Self::Push => "push",
             Self::ForcePush => "push --force-with-lease",
             Self::PushTags => "push --tags",
+            Self::PushSubmodules => "push",
         }
     }
 }
@@ -57,6 +64,97 @@ pub struct RemoteOpInFlight {
     pub rx: Receiver<RemoteOpAnswer>,
 }
 
+/// Push `submodules`, then do `op`. Returns the summary of both.
+pub(in crate::app) fn run_remote_op(
+    vcs: &dyn VcsBackend,
+    op: RemoteOp,
+    submodules: &[SubmodulePush],
+) -> Result<String> {
+    let pushed = push_submodules(vcs, submodules, op)?.join(", ");
+    let done = match op {
+        RemoteOp::Fetch => vcs.fetch(),
+        RemoteOp::Pull => vcs.pull(false),
+        RemoteOp::PullRebase => vcs.pull(true),
+        RemoteOp::Push => vcs.push(),
+        RemoteOp::ForcePush => vcs
+            .run_git(
+                &["push", "--force-with-lease", "--recurse-submodules=no"],
+                true,
+            )
+            .map(|_| {
+                let branch = vcs.info().branch_name.clone().unwrap_or_default();
+                format!("Force-pushed {branch} (with lease)")
+            }),
+        RemoteOp::PushTags => vcs
+            .run_git(&["push", "--tags", "--recurse-submodules=no"], true)
+            .map(|_| "Pushed tags".to_string()),
+        RemoteOp::PushSubmodules => return Ok(format!("Pushed {pushed}")),
+    };
+    if pushed.is_empty() {
+        return done;
+    }
+    match done {
+        Ok(summary) => Ok(format!("Pushed {pushed} \u{00b7} {summary}")),
+        Err(e) => Err(TuicrError::VcsCommand(format!(
+            "{pushed} went out, but not {}: {}",
+            branch_name(vcs),
+            reason(e)
+        ))),
+    }
+}
+
+fn branch_name(vcs: &dyn VcsBackend) -> String {
+    let branch = vcs.info().branch_name.clone();
+    branch.unwrap_or_else(|| "the branch".to_string())
+}
+
+/// What git said, without the words [`TuicrError`] puts before it.
+fn reason(error: TuicrError) -> String {
+    match error {
+        TuicrError::VcsCommand(text) => text.trim().to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// `lib/sub (2 commits to origin/main)`.
+fn describe_submodule_push(push: &SubmodulePush) -> String {
+    format!(
+        "{} ({} commit{} to {}/{})",
+        push.path.display(),
+        push.count,
+        if push.count == 1 { "" } else { "s" },
+        push.remote,
+        push.branch
+    )
+}
+
+/// Push `submodules` in order. The first one that fails ends it, with an
+/// error that says which already went and that `op` was not started: the
+/// superproject must not reach its remote ahead of what it points at.
+fn push_submodules(
+    vcs: &dyn VcsBackend,
+    submodules: &[SubmodulePush],
+    op: RemoteOp,
+) -> Result<Vec<String>> {
+    let mut pushed: Vec<String> = Vec::new();
+    for submodule in submodules {
+        if let Err(e) = vcs.push_submodule(submodule) {
+            // Git's own words can run to several lines, so what they mean
+            // for the rest of the push comes first.
+            let mut text = submodule.path.display().to_string();
+            if op != RemoteOp::PushSubmodules {
+                text.push_str(&format!(" (so {} was not pushed)", branch_name(vcs)));
+            }
+            if !pushed.is_empty() {
+                text.push_str(&format!(" after {} went out", pushed.join(", ")));
+            }
+            return Err(TuicrError::VcsCommand(format!("{text}: {}", reason(e))));
+        }
+        pushed.push(describe_submodule_push(submodule));
+    }
+    Ok(pushed)
+}
+
 impl App {
     /// Whether a remote operation is running (the status bar shows it).
     pub fn remote_op_running(&self) -> Option<RemoteOp> {
@@ -67,6 +165,15 @@ impl App {
     /// one is running is refused with a message, and so is one made while
     /// fetch-all has yet to finish with this repository.
     pub fn start_remote_op(&mut self, op: RemoteOp) {
+        self.start_remote_op_after_submodules(op, Vec::new());
+    }
+
+    /// Start `op` once each of `submodules` is pushed, all on the one worker.
+    pub(in crate::app) fn start_remote_op_after_submodules(
+        &mut self,
+        op: RemoteOp,
+        submodules: Vec<SubmodulePush>,
+    ) {
         if let Some(running) = self.remote_op_running() {
             self.set_warning(format!(
                 "{} already \u{2014} wait for it to finish",
@@ -88,24 +195,9 @@ impl App {
         self.remote_op = Some(RemoteOpInFlight { op, rx });
         self.set_sticky_warning(format!("{}\u{2026}", op.verb()));
         std::thread::spawn(move || {
-            let result = options.open().and_then(|vcs| match op {
-                RemoteOp::Fetch => vcs.fetch(),
-                RemoteOp::Pull => vcs.pull(false),
-                RemoteOp::PullRebase => vcs.pull(true),
-                RemoteOp::Push => vcs.push(),
-                RemoteOp::ForcePush => vcs
-                    .run_git(
-                        &["push", "--force-with-lease", "--recurse-submodules=no"],
-                        true,
-                    )
-                    .map(|_| {
-                        let branch = vcs.info().branch_name.clone().unwrap_or_default();
-                        format!("Force-pushed {branch} (with lease)")
-                    }),
-                RemoteOp::PushTags => vcs
-                    .run_git(&["push", "--tags", "--recurse-submodules=no"], true)
-                    .map(|_| "Pushed tags".to_string()),
-            });
+            let result = options
+                .open()
+                .and_then(|vcs| run_remote_op(vcs.as_ref(), op, &submodules));
             let _ = tx.send(RemoteOpAnswer { op, result });
         });
     }

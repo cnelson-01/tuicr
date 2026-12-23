@@ -50,6 +50,7 @@ const READ_ONLY: &[&str] = &[
     "log",
     "ls-files",
     "ls-remote",
+    "ls-tree",
     "merge-base",
     "remote",
     "rev-list",
